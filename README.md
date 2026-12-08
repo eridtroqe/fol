@@ -29,7 +29,7 @@ Smoke test (needs Node and Playwright): `node tests/smoke.js`
 ```
 extension/
   manifest.json        MV3 manifest
-  src/background.js    service worker: settings defaults, per-tab video counts, translate requests
+  src/background.js    service worker: settings defaults, per-tab video counts, audio translate requests
   src/content.js       finds <video> players and adds the overlay
   src/content.css      overlay styles
   src/languages.js     language list and default settings (shared)

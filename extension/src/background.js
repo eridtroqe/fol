@@ -1,13 +1,10 @@
 // fol service worker: owns settings defaults and per-tab video state.
 importScripts("languages.js");
 
-// The captions feature (extension/captions/, built in a separate branch)
-// provides the real FOL_TRANSLATE_REQUEST handler. Load it when present and
-// fall back to the placeholder below until that branch is merged.
-let captionsLoaded = false;
+// The captions feature (extension/captions/) handles FOL_TRANSLATE_REQUEST
+// (text translation). Load it when present; the worker still starts without it.
 try {
   importScripts("../captions/translate.js");
-  captionsLoaded = true;
 } catch (e) {
   // captions/translate.js not in this build yet
 }
@@ -53,8 +50,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       chrome.storage.session.get(key).then((r) => sendResponse(r[key] || null));
       return true;
     }
-    case "FOL_TRANSLATE_REQUEST": {
-      if (captionsLoaded) return; // captions/translate.js answers this one
+    case "FOL_AUDIO_TRANSLATE_REQUEST": {
       // TODO: real pipeline. Plan: capture audio (tabCapture/offscreen doc),
       // speech-to-text, translate into settings.targetLanguage, then send
       // subtitle cues (and optionally dubbed audio) back to the tab.

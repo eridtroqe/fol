@@ -83,7 +83,7 @@
     button.disabled = true;
     chrome.runtime.sendMessage(
       {
-        type: "FOL_TRANSLATE_REQUEST",
+        type: "FOL_AUDIO_TRANSLATE_REQUEST",
         folId: id,
         platform,
         src: entry.video.currentSrc || null,

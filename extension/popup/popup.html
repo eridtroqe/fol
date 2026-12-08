@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { width: 260px; margin: 0; padding: 14px; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #1c1e26; }
+    h1 { font-size: 16px; margin: 0 0 8px; }
+    p { margin: 6px 0; }
+    select { width: 100%; padding: 6px; font: inherit; margin: 4px 0 10px; }
+    button { font: inherit; padding: 6px 10px; border-radius: 6px; border: 1px solid #ccd; background: #fff; cursor: pointer; }
+    .muted { color: #666; }
+  </style>
+</head>
+<body>
+  <h1>fol</h1>
+  <p id="tabStatus" class="muted">Checking this tab…</p>
+  <label for="targetLanguage">Translate into</label>
+  <select id="targetLanguage"></select>
+  <button id="openOptions" type="button">More settings</button>
+  <script src="../src/languages.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

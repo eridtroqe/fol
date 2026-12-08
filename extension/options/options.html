@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>fol settings</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main>
+    <h1>fol settings</h1>
+    <p class="lead">Videos on Facebook, Instagram and TikTok will be translated into this language.</p>
+
+    <label class="field">
+      <span>Your native language</span>
+      <select id="targetLanguage"></select>
+    </label>
+
+    <label class="check">
+      <input type="checkbox" id="enabled">
+      <span>Show the translate button on videos</span>
+    </label>
+    <label class="check">
+      <input type="checkbox" id="showSubtitles">
+      <span>Show translated subtitles</span>
+    </label>
+    <label class="check">
+      <input type="checkbox" id="dubAudio">
+      <span>Replace the audio with a translated voice <em>(coming later)</em></span>
+    </label>
+
+    <p id="status" role="status"></p>
+  </main>
+  <script src="../src/languages.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

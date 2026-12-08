@@ -1,0 +1,39 @@
+.fol-positioned { position: relative !important; }
+
+.fol-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none; /* let clicks reach the player except on our button */
+  z-index: 2147483000;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.fol-overlay[hidden] { display: none; }
+
+.fol-button {
+  pointer-events: auto;
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(20, 24, 40, 0.75);
+  color: #fff;
+  font: 600 12px/1.2 inherit;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+}
+.fol-button:hover { background: rgba(59, 91, 219, 0.9); }
+.fol-button:disabled { opacity: 0.6; cursor: progress; }
+
+.fol-subtitles {
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  bottom: 12%;
+  text-align: center;
+  color: #fff;
+  font: 600 16px/1.35 inherit;
+  text-shadow: 0 1px 3px #000, 0 0 2px #000;
+}
+.fol-subtitles:empty { display: none; }

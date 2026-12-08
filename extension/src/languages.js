@@ -32,7 +32,8 @@ var FOL_DEFAULT_SETTINGS = {
   targetLanguage: "en",
   enabled: true,
   showSubtitles: true,
-  dubAudio: false
+  dubAudio: false,
+  hideOriginalCaptions: false
 };
 
 // Pick the closest supported language for a browser locale like "sq-AL".

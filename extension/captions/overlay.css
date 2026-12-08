@@ -1,0 +1,26 @@
+/* fol: translated subtitle overlay. Positioned with JS over each video. */
+.fol-sub-overlay {
+  position: fixed;
+  z-index: 2147483646;
+  pointer-events: none;
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  box-sizing: border-box;
+  padding: 0 4%;
+  transition: opacity 120ms ease;
+}
+.fol-sub-overlay[hidden] { display: none !important; }
+.fol-sub-text {
+  max-width: 100%;
+  padding: 0.2em 0.5em;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font: 600 clamp(14px, 2.4vw, 22px)/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  text-align: center;
+  white-space: pre-wrap;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+/* Applied to the platform's own caption element when "hide original" is on. */
+.fol-hide-original { opacity: 0 !important; }

@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "fol captions test harness",
+  "version": "0.0.1",
+  "permissions": ["storage"],
+  "background": { "service_worker": "test-background.js" },
+  "content_scripts": [{
+    "matches": ["http://localhost/*", "http://127.0.0.1/*"],
+    "js": ["sites.js", "content.js"],
+    "css": ["overlay.css"],
+    "run_at": "document_idle"
+  }]
+}

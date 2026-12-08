@@ -8,12 +8,23 @@
 <body>
   <main>
     <h1>fol settings</h1>
-    <p class="lead">Videos on Facebook, Instagram and TikTok will be translated into this language.</p>
+    <p class="lead">Videos on Facebook, Instagram and TikTok will be translated into this language. fol currently works with English, Italian and Albanian.</p>
 
     <label class="field">
       <span>Your native language</span>
       <select id="targetLanguage"></select>
     </label>
+
+    <label class="field">
+      <span>Speech recognition model (runs on this computer, audio never leaves it)</span>
+      <select id="speechModel">
+        <option value="auto">Automatic: base for English and Italian, large for Albanian</option>
+        <option value="base">Whisper base for all: fastest, 80–210 MB download</option>
+        <option value="small">Whisper small for all: 250–600 MB download</option>
+        <option value="turbo">Whisper large-v3-turbo for all: most accurate, about 760 MB download</option>
+      </select>
+    </label>
+    <p class="hint">Albanian speech needs the large model (about 760 MB, downloaded the first time someone speaks Albanian), because the smaller ones get it wrong. Translating into Italian or Albanian may also download an offline translator (about 640 MB) once, unless Chrome's own on-device translator already has that language pair.</p>
 
     <label class="check">
       <input type="checkbox" id="enabled">

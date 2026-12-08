@@ -68,7 +68,7 @@
       requestTranslation(id, button);
     });
 
-    // Where subtitles will be drawn later.
+    // Translated speech is drawn here.
     const subtitles = document.createElement("div");
     subtitles.className = "fol-subtitles";
     subtitles.setAttribute("aria-live", "polite");
@@ -77,31 +77,85 @@
     return overlay;
   }
 
+  // Audio translation: the button starts/stops an on-device Whisper session
+  // (audio/capture.js) for that video.
+  function buttonLabel(entry) {
+    return entry && entry.session ? "■ Stop translating" : "Translate → " + settings.targetLanguage.toUpperCase();
+  }
+
   function requestTranslation(id, button) {
     const entry = tracked.get(id);
     if (!entry) return;
-    button.disabled = true;
-    chrome.runtime.sendMessage(
-      {
-        type: "FOL_AUDIO_TRANSLATE_REQUEST",
-        folId: id,
-        platform,
-        src: entry.video.currentSrc || null,
-        pageUrl: location.href
-      },
-      (response) => {
-        button.disabled = false;
-        const subtitles = entry.overlay.querySelector(".fol-subtitles");
-        if (chrome.runtime.lastError || !response) {
-          subtitles.textContent = "fol: extension not reachable, try reloading the page.";
-        } else if (!response.ok) {
-          subtitles.textContent =
-            "fol: translation to " + languageName(response.targetLanguage) + " is not built yet.";
-        }
-        setTimeout(() => (subtitles.textContent = ""), 4000);
-      }
-    );
+    if (entry.session) {
+      stopSession(entry);
+      return;
+    }
+    const subtitles = entry.overlay.querySelector(".fol-subtitles");
+    let clearTimer = null;
+    const show = (text, kind, seconds) => {
+      clearTimeout(clearTimer);
+      subtitles.textContent = text;
+      subtitles.classList.toggle("fol-status", kind === "status");
+      subtitles.classList.toggle("fol-long", text.length > 90);
+      placeSubtitles(entry, subtitles);
+      subtitles.classList.toggle("fol-long", text.length > 90);
+      placeSubtitles(entry, subtitles);
+      if (kind === "text") subtitles.dataset.lang = settings.targetLanguage.toUpperCase();
+      else delete subtitles.dataset.lang;
+      if (seconds) clearTimer = setTimeout(() => (subtitles.textContent = ""), seconds * 1000);
+    };
+    if (typeof FolAudioSession !== "function") {
+      show("fol: extension not fully loaded, try reloading the page.", "status", 4);
+      return;
+    }
+    entry.show = show;
+    entry.session = new FolAudioSession(entry.video, {
+      onText: (text, seconds, info) => { subtitles.dataset.info = info || ""; show(text, "text", seconds); },
+      onStatus: (text) => show(text, "status", 0)
+    });
+    entry.session.start();
+    button.textContent = buttonLabel(entry);
+    button.classList.add("fol-active");
   }
+
+  // Sit near the bottom of the picture itself; players often have black bars,
+  // so the container is taller than the video.
+  function placeSubtitles(entry, subtitles) {
+    const vr = entry.video.getBoundingClientRect();
+    const or = entry.overlay.getBoundingClientRect();
+    if (!vr.height || !or.height) return;
+    const bottom = Math.max(0, or.bottom - vr.bottom) + vr.height * 0.1;
+    subtitles.style.bottom = Math.round(bottom) + "px";
+  }
+
+  // Sit near the bottom of the picture itself; players often have black bars,
+  // so the container is taller than the video.
+  function placeSubtitles(entry, subtitles) {
+    const vr = entry.video.getBoundingClientRect();
+    const or = entry.overlay.getBoundingClientRect();
+    if (!vr.height || !or.height) return;
+    const bottom = Math.max(0, or.bottom - vr.bottom) + vr.height * 0.1;
+    subtitles.style.bottom = Math.round(bottom) + "px";
+  }
+
+  function stopSession(entry) {
+    if (!entry.session) return;
+    entry.session.stop();
+    entry.session = null;
+    const subtitles = entry.overlay.querySelector(".fol-subtitles");
+    subtitles.textContent = "";
+    const button = entry.overlay.querySelector(".fol-button");
+    button.textContent = buttonLabel(entry);
+    button.classList.remove("fol-active");
+  }
+
+  // Model download progress from the speech engine.
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (!msg || msg.type !== "FOL_ASR_PROGRESS") return;
+    for (const entry of tracked.values()) {
+      if (entry.session && !entry.session.gotResult && entry.show) entry.show(msg.text, "status", 0);
+    }
+  });
 
   function track(video) {
     if (video.dataset.folId || !isPlayer(video)) return false;
@@ -125,6 +179,7 @@
     let changed = false;
     for (const [id, entry] of tracked) {
       if (!entry.video.isConnected) {
+        stopSession(entry);
         entry.overlay.remove();
         tracked.delete(id);
         changed = true;
@@ -167,10 +222,10 @@
   document.addEventListener("loadedmetadata", scheduleScan, true);
 
   function applySettings() {
-    for (const { overlay } of tracked.values()) {
-      overlay.hidden = !settings.enabled;
-      overlay.querySelector(".fol-button").textContent =
-        "Translate → " + settings.targetLanguage.toUpperCase();
+    for (const entry of tracked.values()) {
+      entry.overlay.hidden = !settings.enabled;
+      if (!settings.enabled) stopSession(entry);
+      entry.overlay.querySelector(".fol-button").textContent = buttonLabel(entry);
     }
   }
 

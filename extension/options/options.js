@@ -1,4 +1,5 @@
-const KEYS = ["targetLanguage", "enabled", "showSubtitles", "hideOriginalCaptions", "dubAudio"];
+const SELECTS = ["targetLanguage", "speechModel"];
+const KEYS = ["targetLanguage", "speechModel", "enabled", "showSubtitles", "hideOriginalCaptions", "dubAudio"];
 const statusEl = document.getElementById("status");
 const select = document.getElementById("targetLanguage");
 
@@ -8,8 +9,8 @@ for (const lang of FOL_LANGUAGES) {
 
 async function load() {
   const settings = await chrome.storage.sync.get(FOL_DEFAULT_SETTINGS);
-  select.value = settings.targetLanguage;
-  for (const key of KEYS.slice(1)) {
+  for (const key of SELECTS) document.getElementById(key).value = settings[key];
+  for (const key of KEYS.filter((k) => !SELECTS.includes(k))) {
     document.getElementById(key).checked = settings[key];
   }
 }

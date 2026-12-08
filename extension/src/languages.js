@@ -1,31 +1,12 @@
-// Shared list of target languages. Loaded by the content script, the service
+// Shared list of supported languages. Loaded by the content script, the service
 // worker (importScripts), the options page and the popup.
-// GUESS: a starter list of widely spoken languages. Codes are BCP-47 so they
-// can be passed straight to most speech/translation APIs later.
+// For now fol works with English, Italian and Albanian only: these are the
+// languages translations go into AND the languages the speech engine listens
+// for. Codes are ISO 639-1 / BCP-47 base codes.
 var FOL_LANGUAGES = [
   { code: "en", name: "English" },
-  { code: "es", name: "Español (Spanish)" },
-  { code: "fr", name: "Français (French)" },
-  { code: "de", name: "Deutsch (German)" },
   { code: "it", name: "Italiano (Italian)" },
-  { code: "pt", name: "Português (Portuguese)" },
-  { code: "sq", name: "Shqip (Albanian)" },
-  { code: "tr", name: "Türkçe (Turkish)" },
-  { code: "ru", name: "Русский (Russian)" },
-  { code: "uk", name: "Українська (Ukrainian)" },
-  { code: "pl", name: "Polski (Polish)" },
-  { code: "nl", name: "Nederlands (Dutch)" },
-  { code: "el", name: "Ελληνικά (Greek)" },
-  { code: "ar", name: "العربية (Arabic)" },
-  { code: "hi", name: "हिन्दी (Hindi)" },
-  { code: "bn", name: "বাংলা (Bengali)" },
-  { code: "ur", name: "اردو (Urdu)" },
-  { code: "id", name: "Bahasa Indonesia (Indonesian)" },
-  { code: "vi", name: "Tiếng Việt (Vietnamese)" },
-  { code: "th", name: "ไทย (Thai)" },
-  { code: "zh", name: "中文 (Chinese)" },
-  { code: "ja", name: "日本語 (Japanese)" },
-  { code: "ko", name: "한국어 (Korean)" }
+  { code: "sq", name: "Shqip (Albanian)" }
 ];
 
 var FOL_DEFAULT_SETTINGS = {
@@ -33,7 +14,12 @@ var FOL_DEFAULT_SETTINGS = {
   enabled: true,
   showSubtitles: true,
   dubAudio: false,
-  hideOriginalCaptions: false
+  hideOriginalCaptions: false,
+  // Whisper model for audio translation, downloaded once, runs on this device.
+  // "auto": base (fast) for English and Italian, large-v3-turbo for Albanian,
+  // which the small models transcribe poorly. "base", "small", "turbo": use
+  // that model for every language.
+  speechModel: "auto"
 };
 
 // Pick the closest supported language for a browser locale like "sq-AL".

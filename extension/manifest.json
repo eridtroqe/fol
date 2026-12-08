@@ -6,7 +6,8 @@
   "description": "Translates the audio and captions of videos on Facebook, Instagram and TikTok into your native language.",
   "minimum_chrome_version": "116",
   "permissions": [
-    "storage"
+    "storage",
+    "offscreen"
   ],
   "host_permissions": [
     "https://*.facebook.com/*",
@@ -28,6 +29,7 @@
         "src/languages.js",
         "captions/sites.js",
         "captions/content.js",
+        "audio/capture.js",
         "src/content.js"
       ],
       "css": [
@@ -57,5 +59,14 @@
     "32": "icons/icon32.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "cross_origin_embedder_policy": {
+    "value": "require-corp"
+  },
+  "cross_origin_opener_policy": {
+    "value": "same-origin"
   }
 }

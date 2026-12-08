@@ -1,0 +1,28 @@
+{
+  "name": "fol",
+  "version": "1.0.0",
+  "description": "Chrome extension that translates the audio and captions of social media videos.",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "postinstall": "node scripts/vendor.mjs",
+    "test": "node tests/smoke.js && node extension/captions/test/run.mjs && node extension/audio/test/run.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/eridtroqe/fol.git"
+  },
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/eridtroqe/fol/issues"
+  },
+  "homepage": "https://github.com/eridtroqe/fol#readme",
+  "devDependencies": {
+    "@huggingface/transformers": "4.3.2",
+    "playwright": "^1.65.2"
+  },
+  "private": true
+}

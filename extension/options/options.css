@@ -7,3 +7,4 @@ h1 { margin: 0 0 4px; font-size: 22px; }
 select { width: 100%; padding: 8px; font: inherit; border: 1px solid #ccd; border-radius: 8px; }
 .check { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
 #status { min-height: 1.5em; color: #2b8a3e; font-size: 14px; }
+.hint { margin: -4px 0 16px; font-size: 13px; color: #555; }

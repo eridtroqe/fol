@@ -90,10 +90,10 @@ try {
   check(hidden.track === "hidden", "native track rendering hidden when hideOriginalCaptions is on (mode=" + hidden.track + ")");
 
   // Language switch re-translates.
-  await sw.evaluate(() => chrome.storage.sync.set({ targetLanguage: "de" }));
+  await sw.evaluate(() => chrome.storage.sync.set({ targetLanguage: "it" }));
   await page.waitForTimeout(2500);
   const after = (await overlays()).filter((o) => !o.hidden).map((o) => o.text);
-  check(after.length > 0 && after.every((t) => t.startsWith("[de] ")), "switching language re-translates: " + JSON.stringify(after));
+  check(after.length > 0 && after.every((t) => t.startsWith("[it] ")), "switching language re-translates: " + JSON.stringify(after));
 
   await page.screenshot({ path: path.join(os.tmpdir(), "fol-captions-test.png") });
 
@@ -101,7 +101,7 @@ try {
   await sw.evaluate(() => chrome.storage.sync.set({ libreTranslateUrl: "https://lt.example.org/" }));
   await page.waitForTimeout(2500);
   const lt = (await overlays()).filter((o) => !o.hidden).map((o) => o.text);
-  check(lt.length > 0 && lt.every((t) => t.startsWith("[lt:de] ")), "LibreTranslate used when libreTranslateUrl is set: " + JSON.stringify(lt));
+  check(lt.length > 0 && lt.every((t) => t.startsWith("[lt:it] ")), "LibreTranslate used when libreTranslateUrl is set: " + JSON.stringify(lt));
 
   // Empty input is handled without throwing.
   const rej = await sw.evaluate(() => new Promise((r) => {

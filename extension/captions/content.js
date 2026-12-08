@@ -118,7 +118,7 @@
   }
 
   // ------------------------------------------------------------------ helpers
-  const IGNORE_BASE = "a, button, input, textarea, select, [role='button'], [contenteditable], .fol-sub-overlay";
+  const IGNORE_BASE = "a, button, input, textarea, select, [role='button'], [contenteditable], .fol-sub-overlay, .fol-overlay";
 
   function cleanText(s) {
     return String(s || "")
@@ -360,6 +360,7 @@
 
     show(text) {
       this.textEl.textContent = text;
+      this.textEl.dataset.lang = targetLang().toUpperCase();
       this.overlay.hidden = !text || !active();
       if (!this.overlay.hidden) { this.mountOverlay(); this.position(); }
     }

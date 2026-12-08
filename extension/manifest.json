@@ -5,11 +5,14 @@
   "version": "0.1.0",
   "description": "Translates the audio and captions of videos on Facebook, Instagram and TikTok into your native language.",
   "minimum_chrome_version": "116",
-  "permissions": ["storage"],
+  "permissions": [
+    "storage"
+  ],
   "host_permissions": [
     "https://*.facebook.com/*",
     "https://*.instagram.com/*",
-    "https://*.tiktok.com/*"
+    "https://*.tiktok.com/*",
+    "https://translate.googleapis.com/*"
   ],
   "background": {
     "service_worker": "src/background.js"
@@ -21,8 +24,16 @@
         "https://*.instagram.com/*",
         "https://*.tiktok.com/*"
       ],
-      "js": ["src/languages.js", "src/content.js"],
-      "css": ["src/content.css"],
+      "js": [
+        "src/languages.js",
+        "captions/sites.js",
+        "captions/content.js",
+        "src/content.js"
+      ],
+      "css": [
+        "src/content.css",
+        "captions/overlay.css"
+      ],
       "run_at": "document_idle",
       "all_frames": false
     }

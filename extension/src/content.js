@@ -65,7 +65,7 @@
       // Don't let the click pause/open the video underneath.
       event.preventDefault();
       event.stopPropagation();
-      requestTranslation(id, button);
+      requestTranslation(id);
     });
 
     // Translated speech is drawn here.
@@ -77,83 +77,215 @@
     return overlay;
   }
 
-  // Audio translation: the button starts/stops an on-device Whisper session
-  // (audio/capture.js) for that video.
+  // ---- Audio translation
+  // Pressing the button pauses the video and translates its whole audio first
+  // (audio/offscreen.js, all on this computer), then resumes where it was with
+  // subtitles timed to the video. Results are cached per video and language,
+  // so rewinding, replaying or coming back later reuses them. If the video's
+  // audio file can't be found, fol falls back to live mode (audio/capture.js),
+  // translating as the video plays.
+  //
+  // entry.mode: "idle" | "preparing" | "ready" (timed subtitles) | "live"
+
   function buttonLabel(entry) {
-    return entry && entry.session ? "■ Stop translating" : "Translate → " + settings.targetLanguage.toUpperCase();
+    if (entry && entry.mode === "preparing") return "✕ Cancel";
+    if (entry && (entry.mode === "ready" || entry.mode === "live")) return "■ Stop translating";
+    return "Translate → " + settings.targetLanguage.toUpperCase();
   }
 
-  function requestTranslation(id, button) {
-    const entry = tracked.get(id);
-    if (!entry) return;
-    if (entry.session) {
-      stopSession(entry);
-      return;
-    }
-    const subtitles = entry.overlay.querySelector(".fol-subtitles");
-    let clearTimer = null;
-    const show = (text, kind, seconds) => {
-      clearTimeout(clearTimer);
-      subtitles.textContent = text;
-      subtitles.classList.toggle("fol-status", kind === "status");
-      subtitles.classList.toggle("fol-long", text.length > 90);
-      placeSubtitles(entry, subtitles);
-      subtitles.classList.toggle("fol-long", text.length > 90);
-      placeSubtitles(entry, subtitles);
-      if (kind === "text") subtitles.dataset.lang = settings.targetLanguage.toUpperCase();
-      else delete subtitles.dataset.lang;
-      if (seconds) clearTimer = setTimeout(() => (subtitles.textContent = ""), seconds * 1000);
-    };
-    if (typeof FolAudioSession !== "function") {
-      show("fol: extension not fully loaded, try reloading the page.", "status", 4);
-      return;
-    }
-    entry.show = show;
-    entry.session = new FolAudioSession(entry.video, {
-      onText: (text, seconds, info) => { subtitles.dataset.info = info || ""; show(text, "text", seconds); },
-      onStatus: (text) => show(text, "status", 0)
-    });
-    entry.session.start();
-    button.textContent = buttonLabel(entry);
-    button.classList.add("fol-active");
-  }
-
-  // Sit near the bottom of the picture itself; players often have black bars,
-  // so the container is taller than the video.
-  function placeSubtitles(entry, subtitles) {
-    const vr = entry.video.getBoundingClientRect();
-    const or = entry.overlay.getBoundingClientRect();
-    if (!vr.height || !or.height) return;
-    const bottom = Math.max(0, or.bottom - vr.bottom) + vr.height * 0.1;
-    subtitles.style.bottom = Math.round(bottom) + "px";
-  }
-
-  // Sit near the bottom of the picture itself; players often have black bars,
-  // so the container is taller than the video.
-  function placeSubtitles(entry, subtitles) {
-    const vr = entry.video.getBoundingClientRect();
-    const or = entry.overlay.getBoundingClientRect();
-    if (!vr.height || !or.height) return;
-    const bottom = Math.max(0, or.bottom - vr.bottom) + vr.height * 0.1;
-    subtitles.style.bottom = Math.round(bottom) + "px";
-  }
-
-  function stopSession(entry) {
-    if (!entry.session) return;
-    entry.session.stop();
-    entry.session = null;
-    const subtitles = entry.overlay.querySelector(".fol-subtitles");
-    subtitles.textContent = "";
+  function setMode(entry, mode) {
+    entry.mode = mode;
+    entry.overlay.dataset.folMode = mode;
     const button = entry.overlay.querySelector(".fol-button");
     button.textContent = buttonLabel(entry);
-    button.classList.remove("fol-active");
+    button.classList.toggle("fol-active", mode !== "idle");
   }
 
-  // Model download progress from the speech engine.
+  function show(entry, text, kind, seconds) {
+    const subtitles = entry.overlay.querySelector(".fol-subtitles");
+    clearTimeout(entry.clearTimer);
+    subtitles.textContent = text;
+    subtitles.classList.toggle("fol-status", kind === "status");
+    subtitles.classList.toggle("fol-long", text.length > 90);
+    if (kind === "text") subtitles.dataset.lang = settings.targetLanguage.toUpperCase();
+    else delete subtitles.dataset.lang;
+    placeSubtitles(entry, subtitles);
+    if (seconds) entry.clearTimer = setTimeout(() => (subtitles.textContent = ""), seconds * 1000);
+  }
+
+  // Sit near the bottom of the picture itself; players often have black bars,
+  // so the container is taller than the video.
+  function placeSubtitles(entry, subtitles) {
+    const vr = entry.video.getBoundingClientRect();
+    const or = entry.overlay.getBoundingClientRect();
+    if (!vr.height || !or.height) return;
+    const bottom = Math.max(0, or.bottom - vr.bottom) + vr.height * 0.1;
+    subtitles.style.bottom = Math.round(bottom) + "px";
+  }
+
+  // The video id in URLs like /reel/123, /videos/123, /video/123 or ?v=123.
+  function pageVideoId() {
+    const path = location.pathname + location.search;
+    const m = path.match(/\/(?:reel|reels|videos|video|watch)\/(\d{6,})/) || path.match(/[?&]v=(\d{6,})/);
+    return m ? m[1] : null;
+  }
+
+  function requestTranslation(id) {
+    const entry = tracked.get(id);
+    if (!entry) return;
+    if (entry.mode === "preparing") return cancelPrepare(entry);
+    if (entry.mode === "ready" || entry.mode === "live") return stopTranslation(entry);
+    prepare(entry);
+  }
+
+  // Keep the video paused while its translation is being made.
+  function hold(entry) {
+    const v = entry.video;
+    entry.holdHandler = () => { if (entry.mode === "preparing") v.pause(); };
+    v.addEventListener("play", entry.holdHandler);
+    v.addEventListener("playing", entry.holdHandler);
+    v.pause();
+  }
+
+  function release(entry) {
+    if (!entry.holdHandler) return;
+    entry.video.removeEventListener("play", entry.holdHandler);
+    entry.video.removeEventListener("playing", entry.holdHandler);
+    entry.holdHandler = null;
+  }
+
+  async function prepare(entry) {
+    const v = entry.video;
+    entry.wasPlaying = !v.paused;
+    entry.resumeAt = v.currentTime;
+    entry.jobId = null;
+    setMode(entry, "preparing");
+    hold(entry);
+    show(entry, "fol: preparing the translation…", "status");
+    const r = await chrome.runtime
+      .sendMessage({
+        type: "FOL_VIDEO_PREPARE",
+        platform,
+        src: v.currentSrc || v.src || "",
+        pageVideoId: pageVideoId(),
+        duration: Number.isFinite(v.duration) ? v.duration : null
+      })
+      .catch((e) => ({ ok: false, error: e.message }));
+    if (entry.mode !== "preparing") return; // cancelled meanwhile
+    if (!r || !r.ok) {
+      release(entry);
+      setMode(entry, "idle");
+      if (entry.wasPlaying) v.play().catch(() => {});
+      startLive(entry, r && r.reason === "no-source"
+        ? "fol: couldn't get this video's audio file, translating as it plays instead."
+        : "fol: " + ((r && r.error) || "speech engine not reachable") + ". Translating as it plays instead.");
+      return;
+    }
+    entry.jobId = r.jobId;
+    entry.videoKey = r.key;
+  }
+
+  function cancelPrepare(entry) {
+    if (entry.jobId) chrome.runtime.sendMessage({ type: "FOL_VIDEO_CANCEL", jobId: entry.jobId }).catch(() => {});
+    release(entry);
+    setMode(entry, "idle");
+    show(entry, "", "status");
+    if (entry.wasPlaying) entry.video.play().catch(() => {});
+  }
+
+  function onVideoDone(entry, msg) {
+    const v = entry.video;
+    entry.cues = msg.cues || [];
+    entry.cuesLanguage = settings.targetLanguage;
+    entry.overlay.dataset.folCached = msg.cached || "";
+    release(entry);
+    setMode(entry, "ready");
+    if (Math.abs(v.currentTime - entry.resumeAt) > 0.3) v.currentTime = entry.resumeAt;
+    if (!entry.cues.length) show(entry, "fol: no speech found in this video.", "status", 4);
+    else show(entry, "", "status");
+    startCues(entry);
+    v.play().catch(() => show(entry, "fol: translation ready, press play.", "status", 4));
+  }
+
+  function onVideoFailed(entry, msg) {
+    release(entry);
+    setMode(entry, "idle");
+    if (entry.wasPlaying) entry.video.play().catch(() => {});
+    startLive(entry, "fol: couldn't translate the whole video first (" + msg.error + "), translating as it plays instead.");
+  }
+
+  // Timed subtitles: show the cue for the current playback position. Seeking,
+  // rewinding and replaying just look up a different cue.
+  function startCues(entry) {
+    const v = entry.video;
+    entry.cueIndex = -2;
+    entry.render = () => {
+      if (entry.mode !== "ready") return;
+      const t = v.currentTime, cues = entry.cues;
+      let lo = 0, hi = cues.length - 1, i = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (cues[mid].start <= t) { i = mid; lo = mid + 1; } else hi = mid - 1;
+      }
+      const index = i >= 0 && t < cues[i].end ? i : -1;
+      if (index === entry.cueIndex) return;
+      entry.cueIndex = index;
+      if (index >= 0) show(entry, cues[index].text, "text");
+      else if (entry.overlay.querySelector(".fol-subtitles").dataset.lang) show(entry, "", "text");
+    };
+    for (const ev of ["timeupdate", "seeking", "seeked", "play"]) v.addEventListener(ev, entry.render);
+    entry.renderTimer = setInterval(entry.render, 150); // timeupdate alone fires only ~4 times a second
+    entry.render();
+  }
+
+  function stopCues(entry) {
+    if (!entry.render) return;
+    for (const ev of ["timeupdate", "seeking", "seeked", "play"]) entry.video.removeEventListener(ev, entry.render);
+    clearInterval(entry.renderTimer);
+    entry.render = null;
+  }
+
+  function startLive(entry, note) {
+    if (typeof FolAudioSession !== "function") {
+      show(entry, "fol: extension not fully loaded, try reloading the page.", "status", 4);
+      return;
+    }
+    const subtitles = entry.overlay.querySelector(".fol-subtitles");
+    entry.session = new FolAudioSession(entry.video, {
+      onText: (text, seconds, info) => { subtitles.dataset.info = info || ""; show(entry, text, "text", seconds); },
+      onStatus: (text) => show(entry, text, "status")
+    });
+    setMode(entry, "live");
+    entry.session.start().then(() => { if (note && !entry.session?.gotResult) show(entry, note, "status", 6); });
+  }
+
+  function stopTranslation(entry) {
+    if (entry.mode === "preparing") cancelPrepare(entry);
+    if (entry.session) { entry.session.stop(); entry.session = null; }
+    stopCues(entry);
+    release(entry);
+    setMode(entry, "idle");
+    show(entry, "", "status");
+  }
+
+  const entryForJob = (jobId) => [...tracked.values()].find((e) => e.jobId === jobId && e.mode === "preparing");
+
   chrome.runtime.onMessage.addListener((msg) => {
-    if (!msg || msg.type !== "FOL_ASR_PROGRESS") return;
-    for (const entry of tracked.values()) {
-      if (entry.session && !entry.session.gotResult && entry.show) entry.show(msg.text, "status", 0);
+    if (!msg) return;
+    if (msg.type === "FOL_ASR_PROGRESS") {
+      // Model download/loading progress.
+      for (const entry of tracked.values()) {
+        if (entry.mode === "preparing" || (entry.mode === "live" && entry.session && !entry.session.gotResult)) show(entry, msg.text, "status");
+      }
+    } else if (msg.type === "FOL_VIDEO_PROGRESS") {
+      const entry = entryForJob(msg.jobId);
+      if (entry) show(entry, `fol: ${msg.stage}… ${msg.pct}% (the video starts when the translation is ready)`, "status");
+    } else if (msg.type === "FOL_VIDEO_DONE") {
+      const entry = entryForJob(msg.jobId);
+      if (entry) onVideoDone(entry, msg);
+    } else if (msg.type === "FOL_VIDEO_FAILED") {
+      const entry = entryForJob(msg.jobId);
+      if (entry) onVideoFailed(entry, msg);
     }
   });
 
@@ -171,7 +303,11 @@
     const overlay = createOverlay(id);
     overlay.hidden = !settings.enabled;
     container.appendChild(overlay);
-    tracked.set(id, { video, overlay });
+    const entry = { video, overlay, mode: "idle" };
+    tracked.set(id, entry);
+    // A different video loaded into the same player (e.g. swiping to the next
+    // reel): its translation no longer applies.
+    video.addEventListener("emptied", () => { if (entry.mode !== "idle") stopTranslation(entry); });
     return true;
   }
 
@@ -179,7 +315,7 @@
     let changed = false;
     for (const [id, entry] of tracked) {
       if (!entry.video.isConnected) {
-        stopSession(entry);
+        stopTranslation(entry);
         entry.overlay.remove();
         tracked.delete(id);
         changed = true;
@@ -224,7 +360,12 @@
   function applySettings() {
     for (const entry of tracked.values()) {
       entry.overlay.hidden = !settings.enabled;
-      if (!settings.enabled) stopSession(entry);
+      if (!settings.enabled) stopTranslation(entry);
+      else if (entry.mode === "ready" && entry.cuesLanguage !== settings.targetLanguage) {
+        // New language: translate again (the transcript is cached, so this is quick).
+        stopTranslation(entry);
+        prepare(entry);
+      }
       entry.overlay.querySelector(".fol-button").textContent = buttonLabel(entry);
     }
   }

@@ -66,6 +66,78 @@ async function withEngine(send) {
   }
 }
 
+// ---- finding a video's full audio track
+// Facebook and Instagram stream video in pieces (DASH): separate audio and video
+// files fetched a byte range at a time. Each request's "efg" parameter says
+// which video it belongs to and whether it is the audio track, so we note the
+// audio file of every video a tab loads. Without the byte range, the same URL
+// returns the whole audio file, which the speech engine can read in one go.
+const AUDIO_LOG_LIMIT = 40;
+// tabId -> Map(videoId -> { url, duration, at }). Mirrored to storage.session
+// because the service worker may be stopped between the page loading a video
+// and the user pressing Translate.
+const audioLog = new Map();
+const audioKey = (tabId) => "audio:" + tabId;
+
+async function getAudioLog(tabId) {
+  if (!audioLog.has(tabId)) {
+    const stored = (await chrome.storage.session.get(audioKey(tabId)))[audioKey(tabId)] || [];
+    if (!audioLog.has(tabId)) audioLog.set(tabId, new Map(stored));
+  }
+  return audioLog.get(tabId);
+}
+
+function readEfg(url) {
+  try {
+    const efg = url.searchParams.get("efg");
+    return efg ? JSON.parse(atob(decodeURIComponent(efg))) : null;
+  } catch {
+    return null;
+  }
+}
+
+chrome.webRequest.onBeforeRequest.addListener(
+  (details) => {
+    if (details.tabId < 0) return;
+    const url = new URL(details.url);
+    const efg = readEfg(url);
+    if (!efg || !/audio/i.test(efg.vencode_tag || "") || !efg.video_id) return;
+    url.searchParams.delete("bytestart");
+    url.searchParams.delete("byteend");
+    const id = String(efg.video_id);
+    const entry = { url: url.toString(), duration: Number(efg.duration_s) || null, at: Date.now() };
+    getAudioLog(details.tabId).then((log) => {
+      const known = log.get(id);
+      if (known && known.url === entry.url) return; // same file, another byte range
+      log.delete(id); // re-insert so the newest is last
+      log.set(id, entry);
+      while (log.size > AUDIO_LOG_LIMIT) log.delete(log.keys().next().value);
+      chrome.storage.session.set({ [audioKey(details.tabId)]: [...log.entries()] });
+    });
+  },
+  { urls: ["*://*.fbcdn.net/*", "*://*.cdninstagram.com/*"] }
+);
+
+// Pick the audio file for a <video>: its own URL when it plays a plain file,
+// else by id when the page URL names one, else by matching the duration among
+// recently loaded audio tracks.
+async function findAudioSource(tabId, { platform, src, pageVideoId, duration }) {
+  if (src && /^https?:/.test(src)) {
+    const u = new URL(src);
+    return { url: src, key: platform + ":" + (pageVideoId || u.origin + u.pathname) };
+  }
+  const log = await getAudioLog(tabId);
+  if (pageVideoId && log.has(pageVideoId)) {
+    const hit = log.get(pageVideoId);
+    if (!duration || !hit.duration || Math.abs(hit.duration - duration) <= 2) return { url: hit.url, key: platform + ":" + pageVideoId };
+  }
+  const matches = [...log.entries()].filter(([, a]) => duration && a.duration && Math.abs(a.duration - duration) <= 1.5);
+  if (!matches.length) return null;
+  const [id, hit] = matches[matches.length - 1];
+  return { url: hit.url, key: platform + ":" + id };
+}
+
+
 function updateBadge(tabId, count) {
   chrome.action.setBadgeBackgroundColor({ tabId, color: "#3b5bdb" });
   chrome.action.setBadgeText({ tabId, text: count ? String(count) : "" });
@@ -115,6 +187,37 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       ).then(sendResponse);
       return true;
     }
+    case "FOL_VIDEO_PREPARE": {
+      // Translate a whole video before it plays: find its audio, then hand the
+      // job to the speech engine. Progress and the result come back as
+      // FOL_VIDEO_* messages forwarded to the tab.
+      const tabId = sender.tab && sender.tab.id;
+      const jobId = Date.now() * 1000 + Math.floor(Math.random() * 1000);
+      findAudioSource(tabId, message).then((source) => {
+        if (!source) return sendResponse({ ok: false, reason: "no-source" });
+        withEngine(async (settings) =>
+        chrome.runtime.sendMessage({
+          target: "offscreen",
+          type: "FOL_VIDEO_PROCESS",
+          tabId,
+          jobId,
+          key: source.key,
+          url: source.url,
+          languages: FOL_LANGUAGES.map((l) => l.code),
+          targetLanguage: settings.targetLanguage,
+          speechModel: settings.speechModel
+        })
+        ).then((r) => sendResponse(r && r.ok ? { ok: true, jobId, key: source.key } : r));
+      });
+      return true;
+    }
+    case "FOL_VIDEO_CANCEL": {
+      chrome.runtime.sendMessage({ target: "offscreen", type: "FOL_VIDEO_CANCEL", jobId: message.jobId }).catch(() => {});
+      return;
+    }
+    case "FOL_VIDEO_PROGRESS":
+    case "FOL_VIDEO_DONE":
+    case "FOL_VIDEO_FAILED":
     case "FOL_ASR_PROGRESS": {
       // From the offscreen page; pass download progress on to the tab.
       if (message.tabId != null) chrome.tabs.sendMessage(message.tabId, message).catch(() => {});
@@ -123,7 +226,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => chrome.storage.session.remove(tabKey(tabId)));
+chrome.tabs.onRemoved.addListener((tabId) => {
+  chrome.storage.session.remove(tabKey(tabId));
+  audioLog.delete(tabId);
+  chrome.storage.session.remove(audioKey(tabId));
+});
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   // Full page loads reset the count; the content script reports again.
   if (info.status === "loading" && info.url) {

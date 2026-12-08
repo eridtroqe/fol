@@ -1,24 +1,31 @@
 // fol speech engine. Runs in a hidden offscreen page so the models stay loaded
 // between videos. Everything here runs on this computer: audio never leaves it.
 //
-// Pipeline for each audio chunk (16 kHz mono):
+// Two ways in:
+//  - FOL_VIDEO_PROCESS: a whole video before it plays. The full audio file is
+//    downloaded and decoded, transcribed in ~25 s windows with timestamps, and
+//    translated; the timed subtitles are saved (cache.js) and sent to the tab.
+//  - FOL_ASR_RUN: live mode, one short chunk of captured audio at a time, for
+//    videos whose audio file can't be found.
+//
+// Pipeline for each live audio chunk (16 kHz mono):
 //   1. Whisper detects the spoken language, choosing only among the languages
 //      fol supports (English, Italian, Albanian), unless the tab already knows it.
-//   2. Target is English -> Whisper translates straight to English.
-//      Same language     -> Whisper transcribes.
-//      Otherwise         -> Whisper transcribes, then the text is translated by
-//                           Chrome's built-in on-device Translator if that pair is
-//                           already installed, or else by M2M100, an offline
-//                           translation model that is downloaded once.
+//   2. Whisper transcribes; the text is then translated by Chrome's built-in
+//      on-device Translator if that pair is already installed, or else by a
+//      small offline OPUS-MT model for that direction (Italian <-> Albanian goes
+//      through English). M2M100, a larger model, is the fallback if one of
+//      those can't be loaded.
 // Models come from huggingface.co the first time and are cached by the browser.
 import { pipeline, env, Tensor } from "../vendor/transformers.min.js";
+import { cacheGet, cachePut, cachePrune } from "./cache.js";
 
 env.allowLocalModels = false;
 env.useWasmCache = false; // load the ONNX runtime from the extension, never a CDN
 env.backends.onnx.wasm.wasmPaths = chrome.runtime.getURL("vendor/");
 // The manifest makes extension pages cross-origin isolated, which allows
 // multi-threaded WebAssembly (several times faster on the CPU).
-if (self.crossOriginIsolated) env.backends.onnx.wasm.numThreads = Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1));
+if (self.crossOriginIsolated) env.backends.onnx.wasm.numThreads = Math.min(8, Math.max(1, (navigator.hardwareConcurrency || 2) - 2));
 
 const SPEECH_MODELS = {
   base: "onnx-community/whisper-base",
@@ -29,9 +36,14 @@ const SPEECH_MODELS = {
 // languages the small models handle badly.
 const AUTO_LARGE = new Set(["sq"]);
 const DEFAULT_LANGUAGES = ["en", "it", "sq"];
-const TRANSLATION_MODEL = "Xenova/m2m100_418M";
-// Languages M2M100 can translate between (ISO 639-1, as Whisper reports them).
-const M2M_LANGS = new Set(("af am ar ast az ba be bg bn br bs ca ceb cs cy da de el en es et fa ff fi fr fy ga gd gl gu ha he hi hr ht hu hy id ig ilo is it ja jv ka kk km kn ko lb lg ln lo lt lv mg mk ml mn mr ms my ne nl no ns oc or pa pl ps pt ro ru sd si sk sl so sq sr ss su sv sw ta th tl tn tr uk ur uz vi wo xh yi yo zh zu").split(" "));
+// Offline translators (OPUS-MT, ~140 MB each), one per direction.
+const OPUS = {
+  "en>it": "Xenova/opus-mt-en-it",
+  "it>en": "Xenova/opus-mt-it-en",
+  "en>sq": "fintutto/opus-mt-en-sq",
+  "sq>en": "fintutto/opus-mt-sq-en"
+};
+const FALLBACK_MODEL = "Xenova/m2m100_418M"; // ~640 MB; covers all three languages
 const WHISPER_TO_ISO = { jw: "jv", haw: "haw" };
 
 let device = null;
@@ -68,7 +80,6 @@ function progressReporter(tabId, label) {
 
 // ---- models (loaded once, reused)
 const asrCache = new Map();
-const TURBO = new WeakSet(); // pipelines that can't do Whisper's translate task
 function getAsr(size, tabId) {
   const id = SPEECH_MODELS[size] || SPEECH_MODELS.base;
   if (!asrCache.has(id)) {
@@ -83,14 +94,13 @@ function getAsr(size, tabId) {
         : dev === "webgpu"
           ? { device: "webgpu", dtype: { encoder_model: "fp32", decoder_model_merged: "q4" } }
           : { device: "wasm", dtype: { encoder_model: "q8", decoder_model_merged: "q8" } };
-      const mark = (p) => { if (large) TURBO.add(p); return p; };
       try {
-        return mark(await pipeline("automatic-speech-recognition", id, { ...opts, progress_callback: onProgress }));
+        return (await pipeline("automatic-speech-recognition", id, { ...opts, progress_callback: onProgress }));
       } catch (e) {
         if (dev !== "webgpu") throw e;
         console.warn("fol: WebGPU failed, using WebAssembly", e);
         device = "wasm";
-        return mark(await pipeline("automatic-speech-recognition", id, {
+        return (await pipeline("automatic-speech-recognition", id, {
           device: "wasm", dtype: large ? { encoder_model: "q4", decoder_model_merged: "q4" } : { encoder_model: "q8", decoder_model_merged: "q8" },
           progress_callback: onProgress
         }));
@@ -102,15 +112,62 @@ function getAsr(size, tabId) {
   return asrCache.get(id);
 }
 
-let mtPromise = null;
-function getM2M(tabId) {
-  if (!mtPromise) {
-    mtPromise = pipeline("translation", TRANSLATION_MODEL, {
+// CPU only: these models are quick there, and the GPU-friendly half-precision
+// M2M100 outputs garbage ("，，，，").
+const mtCache = new Map();
+function getTranslator(model, tabId) {
+  if (!mtCache.has(model)) {
+    const p = pipeline("translation", model, {
       device: "wasm", dtype: "q8", progress_callback: progressReporter(tabId, "offline translator")
     });
-    mtPromise.catch(() => (mtPromise = null));
+    p.catch(() => mtCache.delete(model));
+    mtCache.set(model, p);
   }
-  return mtPromise;
+  return mtCache.get(model);
+}
+
+// Which OPUS-MT models translate src -> tgt: direct, or through English.
+function opusRoute(src, tgt) {
+  if (OPUS[src + ">" + tgt]) return [OPUS[src + ">" + tgt]];
+  if (OPUS[src + ">en"] && OPUS["en>" + tgt]) return [OPUS[src + ">en"], OPUS["en>" + tgt]];
+  return null;
+}
+
+// Start downloading/loading the translators a job will need.
+function preloadTranslators(src, tgt, tabId) {
+  if (!tgt || src === tgt) return;
+  const models = src ? opusRoute(src, tgt) : OPUS["en>" + tgt] ? [OPUS["en>" + tgt]] : null;
+  for (const m of models || []) getTranslator(m, tabId).catch(() => {});
+}
+
+async function runTranslator(mt, text, opts = {}) {
+  // A length cap: these models can loop ("... bridge. Avui, ... bridge. Avui").
+  const words = text.split(/\s+/).length;
+  const [r] = await mt(text, { ...opts, max_new_tokens: Math.min(400, words * 4 + 20) });
+  return clean(r.translation_text);
+}
+
+async function offlineTranslate(text, src, tgt, tabId) {
+  const route = opusRoute(src, tgt);
+  if (route) {
+    try {
+      let out = text;
+      for (const model of route) out = await runTranslator(await getTranslator(model, tabId), out);
+      return out;
+    } catch (e) {
+      console.warn("fol: OPUS-MT failed, using M2M100", e);
+    }
+  }
+  return runTranslator(await getTranslator(FALLBACK_MODEL, tabId), text, { src_lang: src, tgt_lang: tgt });
+}
+
+// One sentence at a time (the models loop when given several at once).
+// Chrome's own on-device translator is used when it already has the pair.
+async function translateText(text, src, tgt, tabId) {
+  if (!text || src === tgt) return text;
+  const viaChrome = await chromeTranslate(text, src, tgt);
+  if (viaChrome) return clean(viaChrome);
+  return offlineTranslate(text, src, tgt, tabId);
 }
 
 const chromeTranslators = new Map();
@@ -162,29 +219,10 @@ async function runChunk({ audio, targetLanguage, sourceLanguage, speechModel, la
   if (!src) src = await detectLanguage(await getAsr(auto ? "base" : speechModel, tabId), audio, allowed);
   const asr = await getAsr(auto ? (AUTO_LARGE.has(src) ? "turbo" : "base") : speechModel, tabId);
   const tgt = targetLanguage || "en";
-  const whisper = async (task) => clean((await asr(audio, { language: src, task })).text);
-
-  if (src === tgt) return { text: await whisper("transcribe"), sourceLanguage: src, engine: "whisper" };
-  // Whisper can translate into English itself, except large-v3-turbo, which was
-  // trained without translation and only transcribes.
-  if (tgt === "en" && !TURBO.has(asr)) return { text: await whisper("translate"), sourceLanguage: src, engine: "whisper" };
-
-  const original = await whisper("transcribe");
-  if (!original) return { text: "", sourceLanguage: src };
-
-  const isoSrc = WHISPER_TO_ISO[src] || src;
-  const viaChrome = await chromeTranslate(original, isoSrc, tgt);
-  if (viaChrome) return { text: clean(viaChrome), original, sourceLanguage: src, engine: "chrome" };
-
-  if (!M2M_LANGS.has(tgt)) return { text: original, original, sourceLanguage: src, engine: "none" };
-  const mt = await getM2M(tabId);
-  let from = isoSrc, input = original;
-  if (!M2M_LANGS.has(from)) { // pivot through English
-    from = "en";
-    input = TURBO.has(asr) ? original : await whisper("translate");
-  }
-  const [out] = await mt(input, { src_lang: from, tgt_lang: tgt });
-  return { text: clean(out.translation_text), original, sourceLanguage: src, engine: "m2m100" };
+  const text = clean((await asr(audio, { language: src, task: "transcribe" })).text);
+  if (!text || src === tgt) return { text, sourceLanguage: src, engine: "whisper" };
+  const iso = WHISPER_TO_ISO[src] || src;
+  return { text: await translateText(text, iso, tgt, tabId), original: text, sourceLanguage: src, engine: "whisper+translate" };
 }
 
 function decodePcm(base64) {
@@ -195,6 +233,180 @@ function decodePcm(base64) {
   const out = new Float32Array(pcm16.length);
   for (let i = 0; i < pcm16.length; i++) out[i] = pcm16[i] / 32768;
   return out;
+}
+
+// ---- whole-video mode
+const RATE = 16000;
+const jobs = new Map(); // jobId -> { cancelled }
+
+function notify(msg) {
+  chrome.runtime.sendMessage(msg).catch(() => {});
+}
+
+async function decodeAudioFile(url) {
+  const res = await fetch(url, { credentials: "omit" });
+  if (!res.ok) throw new Error("could not download the audio (HTTP " + res.status + ")");
+  const buf = await res.arrayBuffer();
+  const decoded = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(buf);
+  const out = new Float32Array(decoded.length);
+  for (let c = 0; c < decoded.numberOfChannels; c++) {
+    const ch = decoded.getChannelData(c);
+    for (let i = 0; i < out.length; i++) out[i] += ch[i] / decoded.numberOfChannels;
+  }
+  return out;
+}
+
+function rmsOf(a, from = 0, to = a.length) {
+  let s = 0;
+  for (let i = from; i < to; i++) s += a[i] * a[i];
+  return Math.sqrt(s / Math.max(1, to - from));
+}
+
+// Cut the audio into windows of at most 28 s (Whisper reads 30 s at a time),
+// each ending at the quietest moment between 18 and 28 s so words aren't split.
+function splitWindows(audio) {
+  const MAX = 28 * RATE, MIN = 18 * RATE, FRAME = Math.round(0.2 * RATE);
+  const out = [];
+  let start = 0;
+  while (start < audio.length) {
+    if (audio.length - start <= MAX) { out.push([start, audio.length]); break; }
+    let cut = start + MAX, quietest = Infinity;
+    for (let f = start + MIN; f + FRAME <= start + MAX; f += FRAME / 2) {
+      const e = rmsOf(audio, f, f + FRAME);
+      if (e < quietest) { quietest = e; cut = f + FRAME / 2; }
+    }
+    out.push([start, cut]);
+    start = cut;
+  }
+  return out;
+}
+
+const NOISE = /^[\s.,!?♪*()\[\]-]*$|^\(?(music|applause|laughter|silence|musica|muzikë)\)?\.?$|^(thank you|thanks for watching|grazie per la visione)[.!]*$/i;
+
+// Run Whisper over the windows and collect timed segments.
+async function whisperWindows(asr, audio, windows, language, task, job, progress) {
+  const segments = [];
+  for (let i = 0; i < windows.length; i++) {
+    if (job.cancelled) throw new Error("cancelled");
+    const [a, b] = windows[i];
+    progress(i / windows.length);
+    const r = await asr(audio.subarray(a, b), { language, task, return_timestamps: true });
+    const offset = a / RATE, windowEnd = b / RATE;
+    for (const c of r.chunks || [{ timestamp: [0, null], text: r.text }]) {
+      const text = clean(c.text);
+      if (!text || NOISE.test(text)) continue;
+      const start = offset + (c.timestamp[0] ?? 0);
+      const end = Math.min(windowEnd, c.timestamp[1] != null ? offset + c.timestamp[1] : windowEnd);
+      segments.push({ start, end: Math.max(end, start + 0.5), text });
+    }
+  }
+  return segments;
+}
+
+// Subtitles stay up until the next one starts (if that's soon), and at least 1 s.
+function toCues(segments, texts) {
+  return segments.map((s, i) => {
+    const next = segments[i + 1];
+    let end = Math.max(s.end, s.start + 1);
+    if (next && next.start - end < 1.2) end = next.start;
+    if (next) end = Math.min(end, next.start);
+    return { start: +s.start.toFixed(2), end: +end.toFixed(2), text: texts[i] };
+  }).filter((c) => c.text);
+}
+
+// A video seen for the first time: transcribe it window by window (on the GPU
+// when there is one) while translating each finished window's sentences (on the
+// CPU) at the same time.
+async function transcribeAndTranslate(audio, msg, job, progress) {
+  const { languages, speechModel, tabId, targetLanguage: tgt } = msg;
+  const allowed = languages && languages.length ? languages : DEFAULT_LANGUAGES;
+  const auto = !speechModel || speechModel === "auto";
+  const windows = splitWindows(audio).filter(([a, b]) => rmsOf(audio, a, b) > 0.004);
+  if (!windows.length) return { transcript: { language: null, segments: [] }, cues: [] };
+
+  // The translator takes a while to load the first time; start it now.
+  preloadTranslators(null, tgt, tabId);
+
+  // Spoken language: from the loudest of the first three windows.
+  const probe = windows.slice(0, 3).reduce((best, w) => (rmsOf(audio, ...w) > rmsOf(audio, ...best) ? w : best));
+  progress("finding the spoken language", 0);
+  const language = await detectLanguage(await getAsr(auto ? "base" : speechModel, tabId), audio.subarray(...probe), allowed);
+  const src = WHISPER_TO_ISO[language] || language;
+  const asr = await getAsr(auto ? (AUTO_LARGE.has(language) ? "turbo" : "base") : speechModel, tabId);
+  preloadTranslators(src, tgt, tabId);
+
+  const segments = [], texts = [];
+  let translated = 0;
+  let chain = Promise.resolve();
+  const report = (stage, windowsDone) => {
+    const total = Math.max(1, segments.length);
+    progress(stage, 0.6 * (windowsDone / windows.length) + 0.4 * (translated / total) * (windowsDone / windows.length));
+  };
+  for (let i = 0; i < windows.length; i++) {
+    if (job.cancelled) throw new Error("cancelled");
+    report("transcribing and translating", i);
+    const segs = await whisperWindows(asr, audio, [windows[i]], language, "transcribe", job, () => {});
+    const first = segments.length;
+    segments.push(...segs);
+    if (src !== tgt) {
+      chain = chain.then(async () => {
+        for (let k = first; k < first + segs.length; k++) {
+          if (job.cancelled) throw new Error("cancelled");
+          texts[k] = await translateText(segments[k].text, src, tgt, tabId);
+          translated++;
+        }
+      });
+      chain.catch(() => {}); // awaited below; avoid an unhandled rejection meanwhile
+    }
+  }
+  const transcript = { language, segments, duration: audio.length / RATE };
+
+  let cues;
+  if (src === tgt) {
+    cues = toCues(segments, segments.map((x) => x.text));
+  } else {
+    const timer = setInterval(() => report("translating", windows.length), 1000);
+    try { await chain; } finally { clearInterval(timer); }
+    cues = toCues(segments, texts);
+  }
+  return { transcript, cues };
+}
+
+async function processVideo(msg) {
+  const { tabId, jobId, key, url, targetLanguage, speechModel } = msg;
+  const job = jobs.get(jobId);
+  const tKey = key + "|" + (speechModel || "auto");
+  const trKey = tKey + "|" + targetLanguage;
+  const progress = (stage, frac) => notify({ type: "FOL_VIDEO_PROGRESS", tabId, jobId, stage, pct: Math.round(frac * 100) });
+  const done = (cues, sourceLanguage, cached) => notify({ type: "FOL_VIDEO_DONE", tabId, jobId, key, cues, sourceLanguage, cached });
+
+  // 1. Already translated into this language.
+  const saved = await cacheGet("translations", trKey);
+  if (saved && saved.cues) return done(saved.cues, saved.sourceLanguage, "translation");
+
+  // 2. Transcribed before (e.g. in another language): only translate.
+  const transcript = await cacheGet("transcripts", tKey);
+  if (transcript) {
+    const src = WHISPER_TO_ISO[transcript.language] || transcript.language;
+    const texts = [];
+    for (let i = 0; i < transcript.segments.length; i++) {
+      if (job.cancelled) throw new Error("cancelled");
+      progress("translating", i / transcript.segments.length);
+      texts.push(await translateText(transcript.segments[i].text, src, targetLanguage, tabId));
+    }
+    const cues = toCues(transcript.segments, texts);
+    await cachePut("translations", trKey, { cues, sourceLanguage: transcript.language });
+    return done(cues, transcript.language, "transcript");
+  }
+
+  // 3. New video.
+  progress("getting the audio", 0);
+  const audio = await decodeAudioFile(url);
+  const result = await transcribeAndTranslate(audio, msg, job, progress);
+  await cachePut("transcripts", tKey, result.transcript);
+  await cachePut("translations", trKey, { cues: result.cues, sourceLanguage: result.transcript.language });
+  cachePrune();
+  done(result.cues, result.transcript.language, "");
 }
 
 // One chunk at a time: the models are not safe to run concurrently.
@@ -208,14 +420,30 @@ function serial(fn) {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || msg.target !== "offscreen") return;
   if (msg.type === "FOL_ASR_PREPARE") {
-    // Translating into anything but English needs the offline translator
-    // (unless Chrome has the pair); start loading it now, in the background.
-    if (msg.targetLanguage && msg.targetLanguage !== "en") getM2M(msg.tabId).catch(() => {});
+    // Start loading the offline translator in the background as well.
+    preloadTranslators(null, msg.targetLanguage, msg.tabId);
     getAsr(!msg.speechModel || msg.speechModel === "auto" ? "base" : msg.speechModel, msg.tabId).then(
       () => sendResponse({ ok: true, device }),
       (e) => sendResponse({ ok: false, error: String(e && e.message || e) })
     );
     return true;
+  }
+  if (msg.type === "FOL_VIDEO_PROCESS") {
+    jobs.set(msg.jobId, { cancelled: false });
+    sendResponse({ ok: true });
+    serial(() => processVideo(msg))
+      .catch((e) => {
+        if (String(e && e.message) === "cancelled") return;
+        console.error("fol: video translation failed", e);
+        notify({ type: "FOL_VIDEO_FAILED", tabId: msg.tabId, jobId: msg.jobId, error: String((e && e.message) || e) });
+      })
+      .finally(() => jobs.delete(msg.jobId));
+    return;
+  }
+  if (msg.type === "FOL_VIDEO_CANCEL") {
+    const job = jobs.get(msg.jobId);
+    if (job) job.cancelled = true;
+    return;
   }
   if (msg.type === "FOL_ASR_RUN") {
     const t0 = performance.now();

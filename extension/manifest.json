@@ -7,13 +7,16 @@
   "minimum_chrome_version": "116",
   "permissions": [
     "storage",
-    "offscreen"
+    "offscreen",
+    "webRequest"
   ],
   "host_permissions": [
     "https://*.facebook.com/*",
     "https://*.instagram.com/*",
     "https://*.tiktok.com/*",
-    "https://translate.googleapis.com/*"
+    "https://translate.googleapis.com/*",
+    "https://*.fbcdn.net/*",
+    "https://*.cdninstagram.com/*"
   ],
   "background": {
     "service_worker": "src/background.js"

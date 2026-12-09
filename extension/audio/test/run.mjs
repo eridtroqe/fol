@@ -7,14 +7,15 @@
 //   - it then resumes where it was, with subtitles in the target language,
 //   - seeking back shows the saved subtitles without translating again,
 //   - pressing the button again (and reloading the page) uses the cache.
-// Two ways of getting the audio are covered: a plain video file, and Facebook-
+// Three ways of getting the audio are covered: a plain video file; Facebook-
 // style streaming, where a fake fbcdn.net server serves the audio track with
-// the same "efg" request data Facebook uses. One more run checks the fallback
-// to live translation when no audio file can be found.
+// the same "efg" request data Facebook uses; and no audio file at all (like
+// YouTube), where fol listens to the video itself, muted at 4× behind a curtain.
+// One more run checks live translation, for a video with no fixed length.
 //
 // Needs ffmpeg, openssl and Playwright's Chromium. The first run downloads the
 // models (Whisper base ~210 MB, large-v3-turbo ~570 MB for Albanian speech,
-// offline translator ~640 MB) into a reused profile in the temp folder.
+// offline translators ~140 MB per direction) into a reused profile in the temp folder.
 // Run: node extension/audio/test/run.mjs [spoken] [targets]   e.g.  it,sq en
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
@@ -87,10 +88,13 @@ const efg = (lang) => Buffer.from(JSON.stringify({ vencode_tag: "dash_ln_heaac_v
 function page(kind, lang) {
   // kind "file": <video src=http file>. kind "dash": blob: video (like Facebook's
   // streaming player) and a byte-range request for the audio track on fbcdn.
-  // kind "nosource": blob: video and nothing else, so fol must fall back to live.
+  // kind "nosource": blob: video and nothing else, so fol must listen to it.
+  // kind "live": the picture and sound come from another playing video, so
+  // there's no fixed length (like a live stream).
   const blobVideo = `fetch("${filesUrl}/${lang}.webm").then(r => r.blob()).then(b => { v.src = URL.createObjectURL(b); });`;
   const script = kind === "file" ? `v.src = "${filesUrl}/${lang}.webm";`
     : kind === "dash" ? blobVideo + `fetch("https://video.test.fbcdn.net:${cdnPort}/o1/v/t2/f2/m412/audio-${lang}?efg=${encodeURIComponent(efg(lang))}&bytestart=0&byteend=999");`
+    : kind === "live" ? `const s = document.createElement("video"); s.crossOrigin = "anonymous"; s.style.cssText = "position:absolute;width:2px;height:2px;opacity:0"; document.body.append(s); s.src = "${filesUrl}/${lang}.webm"; s.muted = true; s.loop = true; s.play().then(() => { v.srcObject = s.captureStream(); }, (e) => console.log("source video: " + e.message));`
     : blobVideo;
   return `<!doctype html><html><body style="margin:0;background:#111">
     <div data-video-id="1" style="position:relative;width:360px;height:640px;margin:20px">
@@ -106,7 +110,7 @@ for (const dir of ["Database", "ScriptCache"]) fs.rmSync(path.join(profile, "Def
 const ctx = await chromium.launchPersistentContext(profile, {
   headless: false,
   ignoreHTTPSErrors: true,
-  args: ["--headless=new", `--disable-extensions-except=${ext}`, `--load-extension=${ext}`,
+  args: ["--headless=new", "--mute-audio", `--disable-extensions-except=${ext}`, `--load-extension=${ext}`,
     "--autoplay-policy=no-user-gesture-required", "--ignore-certificate-errors",
     `--host-resolver-rules=MAP video.test.fbcdn.net 127.0.0.1, MAP media.fol-test.example 127.0.0.1`,
     // The fake hosts live on 127.0.0.1; let a "public" page reach them.
@@ -123,11 +127,13 @@ if (!sw) sw = await ctx.waitForEvent("serviceworker");
 await sw.evaluate(() => new Promise((r) => { const q = indexedDB.deleteDatabase("fol-cache"); q.onsuccess = q.onerror = q.onblocked = () => r(); }));
 
 let failures = 0;
+const secondSubtitleAt = {}; // "it>en" -> when the second subtitle came up, with the audio file
 const check = (ok, msg) => { console.log((ok ? "PASS " : "FAIL ") + msg); if (!ok) failures++; };
 const state = (p) => p.evaluate(() => {
   const v = document.getElementById("v"), o = document.querySelector(".fol-overlay"), s = document.querySelector(".fol-subtitles");
   return { mode: o.dataset.folMode || "idle", cached: o.dataset.folCached || "", text: s.textContent, status: s.classList.contains("fol-status"),
-    lang: s.dataset.lang || "", t: v.currentTime, paused: v.paused, ended: v.ended };
+    lang: s.dataset.lang || "", t: v.currentTime, paused: v.paused, ended: v.ended,
+    listening: o.classList.contains("fol-listening"), muted: v.muted, rate: v.playbackRate };
 });
 
 async function openPage(kind, source) {
@@ -146,9 +152,15 @@ async function openPage(kind, source) {
 async function waitReady(p, label, timeoutMs) {
   const t0 = Date.now();
   let last = "";
+  const seen = { listened: false, maxRate: 0, mutedWhileListening: true };
   while (Date.now() - t0 < timeoutMs) {
     const s = await state(p);
-    if (s.mode !== "preparing") return { ...s, secs: (Date.now() - t0) / 1000 };
+    if (s.listening) {
+      seen.listened = true;
+      seen.maxRate = Math.max(seen.maxRate, s.rate);
+      if (!s.muted) seen.mutedWhileListening = false;
+    }
+    if (s.mode !== "preparing") return { ...s, ...seen, secs: (Date.now() - t0) / 1000 };
     const short = s.text.replace(/\d+%.*/, "");
     if (s.text && short !== last) { last = short; console.log(`  [${label}] ${s.text}`); }
     await p.waitForTimeout(200);
@@ -174,15 +186,20 @@ async function runFor(kind, source, target) {
     await p.evaluate(() => document.getElementById("v").play().catch(() => {}));
     await p.waitForTimeout(400);
     s = await state(p);
-    check(s.paused || s.mode !== "preparing", `[${label}] the video stays paused while the translation is prepared`);
+    // (When fol listens to the video itself, it plays muted behind a curtain.)
+    check(s.paused || s.mode !== "preparing" || (s.listening && s.muted), `[${label}] the video stays paused (or silent, behind fol's curtain) while the translation is prepared`);
   } else {
     console.log(`  [${label}] ready at once (transcript already saved)`);
   }
 
   const ready = await waitReady(p, label, 900000);
   check(ready.mode === "ready", `[${label}] translation ready after ${ready.secs.toFixed(1)}s`);
+  if (kind === "nosource") {
+    check(ready.listened && ready.maxRate === 4 && ready.mutedWhileListening, `[${label}] fol listened to the video itself: muted, at ${ready.maxRate}×, behind a curtain`);
+  }
   await p.waitForTimeout(300);
   s = await state(p);
+  if (kind === "nosource") check(!s.muted && s.rate === 1, `[${label}] sound and speed are back to normal afterwards`);
   check(!s.paused && s.t >= before.t - 0.3 && s.t < before.t + 3, `[${label}] resumes where it was (${before.t.toFixed(1)}s → ${s.t.toFixed(1)}s)`);
 
   // Watch to the end, collecting subtitles.
@@ -207,6 +224,15 @@ async function runFor(kind, source, target) {
   await p.waitForTimeout(500);
   s = await state(p);
   check(s.mode === "ready" && seen.length > 0 && s.text === seen[0].text, `[${label}] rewinding shows the saved first subtitle`);
+  // When does the second subtitle come up? (Compared across ways of getting the audio.)
+  let secondAt = null;
+  if (seen.length >= 2) {
+    for (let i = 0; i < 300 && secondAt == null; i++) {
+      const x = await p.evaluate(() => ({ t: document.getElementById("v").currentTime, text: document.querySelector(".fol-subtitles").textContent }));
+      if (x.text === seen[1].text) secondAt = x.t;
+      else await p.waitForTimeout(40);
+    }
+  }
 
   // Stop, then translate again: served from the cache.
   await p.click(".fol-button");
@@ -216,12 +242,15 @@ async function runFor(kind, source, target) {
   const again = await waitReady(p, label, 20000);
   check(again.mode === "ready" && again.cached === "translation" && again.secs < 5, `[${label}] translating again uses the cache (${again.secs.toFixed(1)}s)`);
   await p.close();
-  return seen;
+  return { seen, secondAt };
 }
 
 try {
   for (const source of spoken) {
-    for (const target of targets) await runFor(source === spoken[0] && target === targets[0] ? "file" : "dash", source, target);
+    for (const target of targets) {
+      const { secondAt } = await runFor(source === spoken[0] && target === targets[0] ? "file" : "dash", source, target);
+      if (secondAt != null) secondSubtitleAt[source + ">" + target] = secondAt;
+    }
   }
 
   // Reloading the page keeps the cache (IndexedDB), and the dash audio isn't downloaded again.
@@ -236,15 +265,25 @@ try {
     await p.close();
   }
 
-  // No audio file to be found: live translation as the video plays.
+  // No audio file (like YouTube): fol listens to the video itself. The timing
+  // of its subtitles should match the run that had the audio file.
+  for (const [source, target] of [[spoken[0], targets[targets.length - 1]], ...(spoken.includes("sq") && spoken[0] !== "sq" ? [["sq", targets[0]]] : [])]) {
+    const { secondAt } = await runFor("nosource", source, target);
+    const ref = secondSubtitleAt[source + ">" + target];
+    if (ref != null) {
+      check(secondAt != null && Math.abs(secondAt - ref) < 0.8, `[nosource ${source}→${target}] subtitles are timed like with the audio file (2nd at ${secondAt?.toFixed(1)}s vs ${ref.toFixed(1)}s)`);
+    }
+  }
+
+  // A video with no fixed length (live stream): live translation as it plays.
   {
     const source = spoken.includes("it") ? "it" : spoken[0];
     await sw.evaluate(() => chrome.storage.sync.set({ targetLanguage: "en" }));
-    const p = await openPage("nosource", source);
+    const p = await openPage("live", source);
     await p.click(".fol-button");
     await p.waitForTimeout(1500);
     const s0 = await state(p);
-    check(s0.mode === "live", `[fallback ${source}→en] without an audio file, fol switches to live translation`);
+    check(s0.mode === "live", `[live ${source}→en] a video with no fixed length is translated as it plays`);
     await p.evaluate(() => document.getElementById("v").play());
     let got = "";
     for (let i = 0; i < 120 && !got; i++) {
@@ -252,8 +291,8 @@ try {
       if (s.text && !s.status) got = s.text;
       await p.waitForTimeout(250);
     }
-    console.log(`  [fallback] ${got}`);
-    check(!!got, `[fallback ${source}→en] live subtitles appear`);
+    console.log(`  [live] ${got}`);
+    check(!!got, `[live ${source}→en] live subtitles appear`);
     await p.close();
   }
 } catch (e) {

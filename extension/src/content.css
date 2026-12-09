@@ -55,3 +55,22 @@
 }
 .fol-button.fol-active { background: rgba(201, 42, 42, 0.9); }
 .fol-subtitles:empty { display: none; }
+
+/* While fol listens to a video (muted, at 4×), a curtain hides the fast
+   pictures and keeps clicks from pausing it. */
+.fol-overlay.fol-listening { pointer-events: auto; }
+.fol-overlay.fol-listening::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(8, 10, 20, 0.92);
+}
+.fol-overlay.fol-listening .fol-subtitles.fol-status {
+  bottom: 50% !important;
+  transform: translate(-50%, 50%);
+  max-width: 80%;
+  padding: 0.7em 1em;
+  font-size: 15px;
+  line-height: 1.5;
+  background: transparent;
+}

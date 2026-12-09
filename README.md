@@ -1,7 +1,8 @@
 # fol
 
 A Chrome extension (Manifest V3) that will translate the audio and captions of
-videos on **Facebook, Instagram and TikTok** into the user's native language.
+videos on **Facebook, Instagram, TikTok and YouTube** (including Shorts) into
+the user's native language.
 
 ## What works
 
@@ -13,8 +14,14 @@ videos on **Facebook, Instagram and TikTok** into the user's native language.
   subtitles; nothing is translated again. Translations are saved on your
   computer (the last 300 videos), so pressing the button again, or reopening
   the video later, shows them at once.
-  - fol finds the video's audio file (on Facebook, from the audio track the
-    player streams) and runs Whisper (speech recognition) inside the extension.
+  - fol needs the video's sound first. On Facebook it downloads the audio
+    track the player streams. Where there's no audio file to download (YouTube,
+    and other sites when it isn't found), fol **listens to the video itself**:
+    it plays it muted at 4× behind a curtain and records the sound, then puts
+    the video back where you were. A 1-minute Short is listened to in about
+    16 seconds. Whisper understands this recording as well as normal-speed
+    audio, and the subtitles end up timed within a tenth of a second.
+  - Whisper (speech recognition) runs inside the extension.
     Whisper detects which of the three languages is spoken and writes it down
     with timings. Whisper base handles English and Italian; Albanian speech uses
     the larger large-v3-turbo model, because the small ones get Albanian wrong.
@@ -22,8 +29,8 @@ videos on **Facebook, Instagram and TikTok** into the user's native language.
     already has the language pair, or otherwise by small offline OPUS-MT models,
     one per direction (Italian ↔ Albanian goes through English). M2M100, a
     larger model, is only a fallback if one of those can't be loaded.
-  - If the audio file can't be found, fol translates as the video plays instead
-    (live mode), a few seconds behind.
+  - Live streams (no fixed length) are translated as they play instead (live
+    mode), a few seconds behind. On YouTube, fol waits for ads to finish first.
   - Audio never leaves your computer. Models download from huggingface.co the
     first time (Whisper base about 210 MB, the Albanian speech model about
     570 MB, each translation direction about 140 MB) and are cached after that.
@@ -49,7 +56,7 @@ videos on **Facebook, Instagram and TikTok** into the user's native language.
    ```
 2. Open `chrome://extensions`, switch on **Developer mode**, click
    **Load unpacked** and choose the `extension/` folder.
-3. Open a video on Facebook, Instagram or TikTok and press **Translate → XX**.
+3. Open a video on Facebook, Instagram, TikTok or YouTube and press **Translate → XX**.
    The video waits while the translation is prepared (progress is shown on the
    video; the first time this includes the model download), then plays.
 
@@ -65,7 +72,9 @@ This runs `tests/smoke.js` (detection, button, settings),
 Albanian speech, each translated into all three languages; checks that the
 video waits for the translation, resumes where it was, reuses the subtitles
 when rewinding and uses the saved translation the second time and after a
-reload; also the live fallback. Needs ffmpeg and openssl).
+reload; that fol can listen to a video with no audio file, muted at 4×, with
+subtitles timed like with the file; and live mode for a video with no fixed
+length. Needs ffmpeg and openssl).
 The audio test downloads the models the first time. To run part of it:
 `node extension/audio/test/run.mjs sq en,it` (spoken languages, then targets).
 
@@ -80,7 +89,7 @@ extension/
   src/themes.css       subtitle themes (colours, typeface) and text sizes
   fonts/               Atkinson Hyperlegible Bold (SIL Open Font License, OFL.txt)
   src/languages.js     language list and default settings (shared)
-  audio/capture.js     live mode: reads a playing video's audio and cuts it into chunks at pauses
+  audio/capture.js     reads a video's audio: fast listening (muted, 4×) and live mode
   audio/offscreen.*    hidden page that runs Whisper and the offline translators
   audio/cache.js       saved transcripts and translations (IndexedDB)
   captions/            translation of captions the site already shows

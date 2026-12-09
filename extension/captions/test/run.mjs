@@ -35,7 +35,7 @@ const port = server.address().port;
 
 const ctx = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(os.tmpdir(), "fol-prof-")), {
   headless: false,
-  args: [`--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, "--autoplay-policy=no-user-gesture-required"],
+  args: ["--headless=new", "--mute-audio", `--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, "--autoplay-policy=no-user-gesture-required"],
   viewport: { width: 900, height: 800 },
 });
 let failures = 0;

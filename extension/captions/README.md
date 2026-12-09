@@ -1,6 +1,6 @@
 # Caption translation (extension/captions)
 
-Reads the captions or auto-captions that Facebook, Instagram and TikTok already
+Reads the captions or auto-captions that Facebook, Instagram, TikTok and YouTube already
 show on a video, translates them into the user's language, and draws the
 translation as a subtitle over the video.
 

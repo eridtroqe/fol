@@ -1,4 +1,4 @@
-// fol content script: finds video players on Facebook, Instagram and TikTok,
+// fol content script: finds video players on Facebook, Instagram, TikTok and YouTube,
 // tags them, and adds a small translate button on top of each one.
 (function () {
   "use strict";
@@ -9,6 +9,7 @@
     if (/(^|\.)facebook\.com$/.test(hostname)) return "facebook";
     if (/(^|\.)instagram\.com$/.test(hostname)) return "instagram";
     if (/(^|\.)tiktok\.com$/.test(hostname)) return "tiktok";
+    if (/(^|\.)youtube\.com$/.test(hostname)) return "youtube";
     return null;
   }
 
@@ -22,7 +23,9 @@
   const CONTAINER_SELECTORS = {
     facebook: ['[data-video-id]', '[data-pagelet*="Video"]', '[role="presentation"]'],
     instagram: ['article', '[role="presentation"]'],
-    tiktok: ['[data-e2e="feed-video"]', '[data-e2e="browse-video"]', '[class*="DivVideoContainer"]', '[class*="DivBasicPlayerWrapper"]']
+    tiktok: ['[data-e2e="feed-video"]', '[data-e2e="browse-video"]', '[class*="DivVideoContainer"]', '[class*="DivBasicPlayerWrapper"]'],
+    // The player box (watch page, Shorts, hover previews); stable for years.
+    youtube: ['.html5-video-player']
   };
 
   // Ignore tiny or hidden videos (avatars, previews, ads thumbnails).
@@ -81,9 +84,12 @@
   // Pressing the button pauses the video and translates its whole audio first
   // (audio/offscreen.js, all on this computer), then resumes where it was with
   // subtitles timed to the video. Results are cached per video and language,
-  // so rewinding, replaying or coming back later reuses them. If the video's
-  // audio file can't be found, fol falls back to live mode (audio/capture.js),
-  // translating as the video plays.
+  // so rewinding, replaying or coming back later reuses them.
+  // The audio comes from the video's audio file when fol can find it (Facebook).
+  // Otherwise (YouTube, ...) fol listens to the video itself: it plays it muted
+  // at 4× behind a curtain and records the sound (audio/capture.js). Only when
+  // that's impossible (live streams, protected video) does fol fall back to
+  // live mode, translating as the video plays.
   //
   // entry.mode: "idle" | "preparing" | "ready" (timed subtitles) | "live"
 
@@ -96,6 +102,7 @@
   function setMode(entry, mode) {
     entry.mode = mode;
     entry.overlay.dataset.folMode = mode;
+    entry.video.dataset.folAudio = mode; // captions/content.js steps aside meanwhile
     const button = entry.overlay.querySelector(".fol-button");
     button.textContent = buttonLabel(entry);
     button.classList.toggle("fol-active", mode !== "idle");
@@ -123,12 +130,22 @@
     subtitles.style.bottom = Math.round(bottom) + "px";
   }
 
-  // The video id in URLs like /reel/123, /videos/123, /video/123 or ?v=123.
-  function pageVideoId() {
+  // The video id in URLs like /reel/123, /videos/123, /video/123 or ?v=123;
+  // on YouTube /watch?v=ID or /shorts/ID, for the page's main player only
+  // (not hover previews).
+  function pageVideoId(entry) {
     const path = location.pathname + location.search;
+    if (platform === "youtube") {
+      if (!entry.video.closest("#movie_player, #shorts-player, ytd-reel-video-renderer")) return null;
+      const m = path.match(/[?&]v=([\w-]{11})/) || path.match(/\/(?:shorts|live|embed)\/([\w-]{11})/);
+      return m ? m[1] : null;
+    }
     const m = path.match(/\/(?:reel|reels|videos|video|watch)\/(\d{6,})/) || path.match(/[?&]v=(\d{6,})/);
     return m ? m[1] : null;
   }
+
+  // YouTube plays ads in the same <video>.
+  const adShowing = (entry) => platform === "youtube" && !!entry.video.closest(".ad-showing");
 
   function requestTranslation(id) {
     const entry = tracked.get(id);
@@ -138,10 +155,11 @@
     prepare(entry);
   }
 
-  // Keep the video paused while its translation is being made.
+  // Keep the video paused while its translation is being made (except while
+  // fol itself is listening to it).
   function hold(entry) {
     const v = entry.video;
-    entry.holdHandler = () => { if (entry.mode === "preparing") v.pause(); };
+    entry.holdHandler = () => { if (entry.mode === "preparing" && !entry.listening) v.pause(); };
     v.addEventListener("play", entry.holdHandler);
     v.addEventListener("playing", entry.holdHandler);
     v.pause();
@@ -162,13 +180,29 @@
     setMode(entry, "preparing");
     hold(entry);
     show(entry, "fol: preparing the translation…", "status");
+    if (adShowing(entry)) {
+      show(entry, "fol: waiting for the ad to finish…", "status");
+      await waitForAd(entry);
+      if (entry.mode !== "preparing") return;
+      entry.resumeAt = 0;
+    }
+    if (!Number.isFinite(v.duration)) {
+      // A live stream: there is no "whole video" to translate first.
+      release(entry);
+      setMode(entry, "idle");
+      if (entry.wasPlaying) v.play().catch(() => {});
+      startLive(entry, "fol: this is a live video, translating as it plays.");
+      return;
+    }
     const r = await chrome.runtime
       .sendMessage({
         type: "FOL_VIDEO_PREPARE",
         platform,
         src: v.currentSrc || v.src || "",
-        pageVideoId: pageVideoId(),
-        duration: Number.isFinite(v.duration) ? v.duration : null
+        pageVideoId: pageVideoId(entry),
+        // Names the video when the URL doesn't (e.g. a feed): page + length.
+        pageKey: location.host + location.pathname + location.search + "#" + Math.round(v.duration),
+        duration: v.duration
       })
       .catch((e) => ({ ok: false, error: e.message }));
     if (entry.mode !== "preparing") return; // cancelled meanwhile
@@ -176,21 +210,94 @@
       release(entry);
       setMode(entry, "idle");
       if (entry.wasPlaying) v.play().catch(() => {});
-      startLive(entry, r && r.reason === "no-source"
-        ? "fol: couldn't get this video's audio file, translating as it plays instead."
-        : "fol: " + ((r && r.error) || "speech engine not reachable") + ". Translating as it plays instead.");
+      startLive(entry, "fol: " + ((r && r.error) || "speech engine not reachable") + ". Translating as it plays instead.");
       return;
     }
     entry.jobId = r.jobId;
     entry.videoKey = r.key;
   }
 
-  function cancelPrepare(entry) {
+  function waitForAd(entry) {
+    return new Promise((resolve) => {
+      const check = () => (!adShowing(entry) || entry.mode !== "preparing" ? resolve() : setTimeout(check, 300));
+      check();
+    });
+  }
+
+  // No audio file: listen to the video (muted, 4×, behind a curtain) and send
+  // the recording to the speech engine.
+  async function listen(entry) {
+    const v = entry.video, jobId = entry.jobId;
+    const toEngine = (msg) => chrome.runtime.sendMessage({ target: "offscreen", jobId, ...msg });
+    const alive = setInterval(() => toEngine({ type: "FOL_SCAN_ALIVE" }).catch(() => {}), 5000);
+    const stillWanted = () => entry.mode === "preparing" && entry.jobId === jobId;
+    entry.listening = true;
+    entry.overlay.classList.add("fol-listening");
+    try {
+      let audio = null;
+      for (let attempt = 0; !audio; attempt++) {
+        if (adShowing(entry)) {
+          show(entry, "fol: waiting for the ad to finish…", "status");
+          await waitForAd(entry);
+        }
+        if (!stillWanted()) return;
+        try {
+          audio = await FolFastListen.listen(v, {
+            cancelled: () => !stillWanted() || adShowing(entry),
+            onProgress: (f) => {
+              entry.listenPct = Math.round(f * 100);
+              showListening(entry);
+            }
+          });
+        } catch (e) {
+          // An ad came up in the middle: listen again once it's over.
+          if (!stillWanted() || !adShowing(entry) || attempt >= 2) throw e;
+        }
+      }
+      entry.listening = false;
+      entry.overlay.classList.remove("fol-listening");
+      if (!stillWanted()) return;
+      v.currentTime = entry.resumeAt; // show the user's spot while the translation is made
+      show(entry, "fol: listened to the whole video, now translating…", "status");
+      const R = FolFastListen.RATE, PIECE = 30 * R;
+      for (let i = 0; i < audio.length; i += PIECE) {
+        const r = await toEngine({ type: "FOL_SCAN_AUDIO", offset: i / R, pcm: FolFastListen.toBase64Pcm16(audio.subarray(i, i + PIECE)) });
+        if (!r || !r.ok) throw new Error((r && r.error) || "the speech engine stopped");
+      }
+      await toEngine({ type: "FOL_SCAN_END", duration: audio.length / R });
+    } catch (e) {
+      if (entry.cancelledWhileListening) {
+        // The user pressed Cancel: back to where they were.
+        entry.cancelledWhileListening = false;
+        v.currentTime = entry.resumeAt;
+        if (entry.wasPlaying) v.play().catch(() => {});
+        return;
+      }
+      if (!stillWanted()) return;
+      chrome.runtime.sendMessage({ type: "FOL_VIDEO_CANCEL", jobId }).catch(() => {});
+      v.currentTime = entry.resumeAt;
+      onVideoFailed(entry, { error: e.message });
+    } finally {
+      clearInterval(alive);
+      entry.listening = false;
+      entry.overlay.classList.remove("fol-listening");
+    }
+  }
+
+  function showListening(entry) {
+    const lines = [`fol: listening to the video with the sound off… ${entry.listenPct || 0}%`, "The video starts when the translation is ready."];
+    if (entry.downloadNote) lines.push(entry.downloadNote);
+    show(entry, lines.join("\n"), "status");
+  }
+
+  function cancelPrepare(entry, { newVideo = false } = {}) {
     if (entry.jobId) chrome.runtime.sendMessage({ type: "FOL_VIDEO_CANCEL", jobId: entry.jobId }).catch(() => {});
     release(entry);
     setMode(entry, "idle");
     show(entry, "", "status");
-    if (entry.wasPlaying) entry.video.play().catch(() => {});
+    // While listening, the video is put back once listening has stopped (listen()).
+    if (entry.listening) entry.cancelledWhileListening = !newVideo;
+    else if (entry.wasPlaying && !newVideo) entry.video.play().catch(() => {});
   }
 
   function onVideoDone(entry, msg) {
@@ -259,8 +366,8 @@
     entry.session.start().then(() => { if (note && !entry.session?.gotResult) show(entry, note, "status", 6); });
   }
 
-  function stopTranslation(entry) {
-    if (entry.mode === "preparing") cancelPrepare(entry);
+  function stopTranslation(entry, opts) {
+    if (entry.mode === "preparing") cancelPrepare(entry, opts);
     if (entry.session) { entry.session.stop(); entry.session = null; }
     stopCues(entry);
     release(entry);
@@ -275,8 +382,14 @@
     if (msg.type === "FOL_ASR_PROGRESS") {
       // Model download/loading progress.
       for (const entry of tracked.values()) {
-        if (entry.mode === "preparing" || (entry.mode === "live" && entry.session && !entry.session.gotResult)) show(entry, msg.text, "status");
+        if (entry.listening) {
+          entry.downloadNote = /100%$/.test(msg.text) ? "" : msg.text;
+          showListening(entry);
+        } else if (entry.mode === "preparing" || (entry.mode === "live" && entry.session && !entry.session.gotResult)) show(entry, msg.text, "status");
       }
+    } else if (msg.type === "FOL_VIDEO_NEED_AUDIO") {
+      const entry = entryForJob(msg.jobId);
+      if (entry) listen(entry);
     } else if (msg.type === "FOL_VIDEO_PROGRESS") {
       const entry = entryForJob(msg.jobId);
       if (entry) show(entry, `fol: ${msg.stage}… ${msg.pct}% (the video starts when the translation is ready)`, "status");
@@ -307,7 +420,7 @@
     tracked.set(id, entry);
     // A different video loaded into the same player (e.g. swiping to the next
     // reel): its translation no longer applies.
-    video.addEventListener("emptied", () => { if (entry.mode !== "idle") stopTranslation(entry); });
+    video.addEventListener("emptied", () => { if (entry.mode !== "idle") stopTranslation(entry, { newVideo: true }); });
     return true;
   }
 

@@ -18,12 +18,12 @@ sizeSelect.addEventListener("change", () => chrome.storage.sync.set({ subtitleSi
 
 document.getElementById("openOptions").addEventListener("click", () => chrome.runtime.openOptionsPage());
 
-const PLATFORM_NAMES = { facebook: "Facebook", instagram: "Instagram", tiktok: "TikTok" };
+const PLATFORM_NAMES = { facebook: "Facebook", instagram: "Instagram", tiktok: "TikTok", youtube: "YouTube" };
 
 chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
   const state = tab && (await chrome.runtime.sendMessage({ type: "FOL_GET_TAB_STATE", tabId: tab.id }));
   if (!state) {
-    tabStatus.textContent = "Open Facebook, Instagram or TikTok to translate videos.";
+    tabStatus.textContent = "Open Facebook, Instagram, TikTok or YouTube to translate videos.";
   } else {
     const n = state.videoCount;
     tabStatus.textContent = `${PLATFORM_NAMES[state.platform]}: ${n} video${n === 1 ? "" : "s"} found on this page.`;

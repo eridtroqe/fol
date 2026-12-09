@@ -124,6 +124,8 @@ chrome.webRequest.onBeforeRequest.addListener(
   { urls: ["*://*.fbcdn.net/*", "*://*.cdninstagram.com/*"] }
 );
 
+const platform = (message) => message.platform || "web";
+
 // Pick the audio file for a <video>: its own URL when it plays a plain file,
 // else by id when the page URL names one, else by matching the duration among
 // recently loaded audio tracks.
@@ -200,7 +202,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const tabId = sender.tab && sender.tab.id;
       const jobId = Date.now() * 1000 + Math.floor(Math.random() * 1000);
       findAudioSource(tabId, message).then((source) => {
-        if (!source) return sendResponse({ ok: false, reason: "no-source" });
+        // No audio file: the tab will listen to the video itself (fast listening).
+        if (!source) source = { url: null, key: platform(message) + ":" + (message.pageVideoId || message.pageKey) };
         withEngine(async (settings) =>
         chrome.runtime.sendMessage({
           target: "offscreen",
@@ -222,6 +225,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
     case "FOL_VIDEO_PROGRESS":
+    case "FOL_VIDEO_NEED_AUDIO":
     case "FOL_VIDEO_DONE":
     case "FOL_VIDEO_FAILED":
     case "FOL_ASR_PROGRESS": {

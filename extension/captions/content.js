@@ -359,6 +359,9 @@
     }
 
     show(text) {
+      // While fol translates this video's speech (src/content.js), its own
+      // subtitles are shown instead: one translation at a time.
+      if (this.video.dataset.folAudio && this.video.dataset.folAudio !== "idle") text = "";
       this.textEl.textContent = text;
       this.textEl.dataset.lang = targetLang().toUpperCase();
       this.overlay.hidden = !text || !active();

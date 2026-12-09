@@ -1,7 +1,7 @@
 /*
  * fol: per-site hints for finding caption text that the platform already shows.
  *
- * GUESS: every selector below is a best guess. Facebook, Instagram and TikTok
+ * GUESS: most selectors below are best guesses. Facebook, Instagram and TikTok
  * ship obfuscated, frequently changing class names, so none of these are
  * guaranteed. When no selector matches, content.js falls back to a generic
  * heuristic: short text drawn over the lower part of the video that keeps
@@ -36,6 +36,13 @@
       // with obfuscated classes; there is no stable hook we know of.
       captionSelectors: ['[data-testid*="caption"] span', '[aria-live] span'],
       ignoreSelectors: ["header", "h1", "h2", "time"],
+    },
+    youtube: {
+      match: /(^|\.)youtube\.com$/,
+      // YouTube's own captions: one span per line inside .caption-window. These
+      // class names have been stable for years.
+      captionSelectors: [".ytp-caption-segment"],
+      ignoreSelectors: [".ytp-chrome-top", ".ytp-title", ".ytp-ce-element", ".ytp-tooltip", ".ytp-ad-module"],
     },
     facebook: {
       match: /(^|\.)facebook\.com$/,

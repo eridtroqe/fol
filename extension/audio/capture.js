@@ -189,5 +189,130 @@
     return NOISE.test(text.trim());
   }
 
+  // ---- Fast listening
+  // For videos whose audio file can't be downloaded (YouTube, and other sites
+  // when the file isn't found): play the video muted at 4× with pitch
+  // correction off and record what it plays. That recording is the same sound
+  // squeezed in time, so it can be laid back onto the video's own timeline
+  // exactly. Whisper understands it as well as normal-speed audio (tested: 8×
+  // starts losing words). A 1-minute video takes about 16 seconds.
+  //
+  // Timing: every recorded buffer is noted with the wall-clock time and the
+  // video's position. currentTime follows what reaches the speakers, so a buffer
+  // recorded at wall time w holds what the video plays at w + output latency;
+  // the recording is mapped to the video's timeline through those notes, which
+  // also covers speed changes and pauses for buffering.
+  const LISTEN_RATE = 4;
+  const WARMUP_SECONDS = 1; // the first second at normal speed while the audio path starts
+
+  const until = (test, ms, what) => new Promise((resolve, reject) => {
+    const t0 = performance.now();
+    const check = () => {
+      if (test()) return resolve();
+      if (performance.now() - t0 > ms) return reject(new Error(what));
+      setTimeout(check, 20);
+    };
+    check();
+  });
+
+  // Returns the video's speech as 16 kHz mono samples on the video's timeline.
+  // opts.onProgress(fraction), opts.cancelled() -> true to stop.
+  async function fastListen(video, opts = {}) {
+    const v = video;
+    const onProgress = opts.onProgress || (() => {});
+    const cancelled = opts.cancelled || (() => false);
+    const duration = v.duration;
+    if (!Number.isFinite(duration) || duration <= 0) throw new Error("this video has no fixed length");
+    if (typeof v.captureStream !== "function") throw new Error("this browser can't read the video's audio");
+
+    const saved = { muted: v.muted, rate: v.playbackRate, pitch: v.preservesPitch, loop: v.loop };
+    const ctx = new AudioContext();
+    const proc = ctx.createScriptProcessor(4096, 1, 1);
+    const sink = ctx.createGain();
+    sink.gain.value = 0;
+    proc.connect(sink);
+    sink.connect(ctx.destination);
+    const chunks = [], marks = []; // marks: [samples recorded so far, wall seconds, video seconds]
+    let total = 0;
+    proc.onaudioprocess = (e) => {
+      const d = e.inputBuffer.getChannelData(0);
+      chunks.push(Float32Array.from(d));
+      total += d.length;
+      marks.push([total, performance.now() / 1000, v.currentTime]);
+    };
+
+    let stream = null, source = null;
+    const stopAt = duration - 0.3; // stop just before the end: players start the next video on "ended"
+    try {
+      v.pause();
+      if (v.currentTime > 0.05) {
+        v.currentTime = 0;
+        await until(() => !v.seeking, 10000, "the video didn't go back to the start");
+      }
+      v.loop = false;
+      v.muted = true;
+      v.preservesPitch = false;
+      v.playbackRate = 1;
+      stream = v.captureStream();
+      await v.play();
+      await until(() => stream.getAudioTracks().length > 0, 8000, "this video has no readable audio");
+      source = ctx.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
+      source.connect(proc);
+
+      let lastTime = -1, lastMove = performance.now();
+      await new Promise((resolve, reject) => {
+        const tick = () => {
+          if (cancelled()) return reject(new Error("cancelled"));
+          const t = v.currentTime, now = performance.now();
+          if (t >= WARMUP_SECONDS && v.playbackRate !== LISTEN_RATE) v.playbackRate = LISTEN_RATE; // also if the player resets it
+          if (!v.muted) v.muted = true;
+          if (v.paused && !v.ended && t < stopAt) v.play().catch(() => {});
+          if (t > lastTime + 0.01) { lastTime = t; lastMove = now; }
+          else if (now - lastMove > 20000) return reject(new Error("the video stopped loading"));
+          onProgress(Math.min(1, t / duration));
+          if (t >= stopAt || v.ended) return resolve();
+          setTimeout(tick, 50);
+        };
+        tick();
+      });
+    } finally {
+      v.pause();
+      try { if (source) source.disconnect(); proc.disconnect(); } catch {}
+      ctx.close().catch(() => {});
+      if (stream) for (const track of stream.getTracks()) track.stop();
+      v.playbackRate = saved.rate;
+      v.preservesPitch = saved.pitch;
+      v.loop = saved.loop;
+      v.muted = saved.muted;
+    }
+    if (!total) throw new Error("no audio was recorded");
+
+    // Lay the recording onto the video's timeline.
+    const latency = ctx.outputLatency || 0.2;
+    let j = 0;
+    const timed = marks.map(([n, wall]) => {
+      const w = wall + latency;
+      while (j < marks.length - 2 && marks[j + 1][1] < w) j++;
+      const [, w0, t0] = marks[j], [, w1, t1] = marks[j + 1] || marks[j];
+      return [n, w1 > w0 ? t0 + (t1 - t0) * (w - w0) / (w1 - w0) : t0];
+    }).filter((m, i, a) => i === 0 || m[1] > a[i - 1][1]);
+    const recorded = new Float32Array(total);
+    let o = 0;
+    for (const c of chunks) { recorded.set(c, o); o += c.length; }
+    const end = Math.min(duration, timed[timed.length - 1][1]);
+    const out = new Float32Array(Math.max(0, Math.ceil(end * RATE)));
+    let k = 0;
+    for (let i = 0; i < out.length; i++) {
+      const t = i / RATE;
+      while (k < timed.length - 2 && timed[k + 1][1] < t) k++;
+      const [n0, t0] = timed[k], [n1, t1] = timed[k + 1] || timed[k];
+      const x = t1 > t0 ? n0 + (n1 - n0) * (t - t0) / (t1 - t0) : n0;
+      const a = Math.floor(x), f = x - a;
+      out[i] = a >= 0 && a + 1 < recorded.length ? recorded[a] * (1 - f) + recorded[a + 1] * f : 0;
+    }
+    return out;
+  }
+
   self.FolAudioSession = FolAudioSession;
+  self.FolFastListen = { listen: fastListen, toBase64Pcm16, RATE };
 })();

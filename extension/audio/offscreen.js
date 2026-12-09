@@ -5,8 +5,11 @@
 //  - FOL_VIDEO_PROCESS: a whole video before it plays. The full audio file is
 //    downloaded and decoded, transcribed in ~25 s windows with timestamps, and
 //    translated; the timed subtitles are saved (cache.js) and sent to the tab.
+//    Videos whose audio file can't be downloaded (YouTube, ...) are listened to
+//    by the tab instead (fast listening, audio/capture.js), which sends the
+//    audio here in pieces (FOL_SCAN_*).
 //  - FOL_ASR_RUN: live mode, one short chunk of captured audio at a time, for
-//    videos whose audio file can't be found.
+//    videos that can't be listened to in advance (live streams, protected video).
 //
 // Pipeline for each live audio chunk (16 kHz mono):
 //   1. Whisper detects the spoken language, choosing only among the languages
@@ -258,7 +261,7 @@ function decodePcm(base64) {
 
 // ---- whole-video mode
 const RATE = 16000;
-const jobs = new Map(); // jobId -> { cancelled }
+const jobs = new Map(); // jobId -> { cancelled, audio: { parts, resolve, reject, timer } }
 
 function notify(msg) {
   chrome.runtime.sendMessage(msg).catch(() => {});
@@ -393,6 +396,22 @@ async function transcribeAndTranslate(audio, msg, job, progress) {
   return { transcript, cues };
 }
 
+// Audio recorded by the tab (fast listening, audio/capture.js) arrives in
+// pieces: FOL_SCAN_AUDIO { jobId, offset (seconds), pcm }, then FOL_SCAN_END
+// { jobId, duration }. FOL_SCAN_ALIVE is sent every few seconds while the tab
+// is still listening; without it (tab closed, page gone) the job gives up.
+const SCAN_SILENCE_LIMIT_MS = 30000;
+function receiveAudio(job) {
+  return new Promise((resolve, reject) => {
+    job.audio = { parts: [], resolve, reject, timer: null };
+    job.audio.poke = () => {
+      clearTimeout(job.audio.timer);
+      job.audio.timer = setTimeout(() => reject(new Error("the page stopped sending the video's audio")), SCAN_SILENCE_LIMIT_MS);
+    };
+    job.audio.poke();
+  }).finally(() => clearTimeout(job.audio && job.audio.timer));
+}
+
 async function processVideo(msg) {
   const { tabId, jobId, key, url, targetLanguage, speechModel } = msg;
   const job = jobs.get(jobId);
@@ -408,26 +427,43 @@ async function processVideo(msg) {
   // 2. Transcribed before (e.g. in another language): only translate.
   const transcript = await cacheGet("transcripts", tKey);
   if (transcript) {
-    const src = WHISPER_TO_ISO[transcript.language] || transcript.language;
-    const texts = [];
-    for (let i = 0; i < transcript.segments.length; i++) {
-      if (job.cancelled) throw new Error("cancelled");
-      progress("translating", i / transcript.segments.length);
-      texts.push(await translateText(transcript.segments[i].text, src, targetLanguage, tabId));
-    }
-    const cues = toCues(transcript.segments, texts);
-    await cachePut("translations", trKey, { cues, sourceLanguage: transcript.language });
-    return done(cues, transcript.language, "transcript");
+    return serial(async () => {
+      const src = WHISPER_TO_ISO[transcript.language] || transcript.language;
+      const texts = [];
+      for (let i = 0; i < transcript.segments.length; i++) {
+        if (job.cancelled) throw new Error("cancelled");
+        progress("translating", i / transcript.segments.length);
+        texts.push(await translateText(transcript.segments[i].text, src, targetLanguage, tabId));
+      }
+      const cues = toCues(transcript.segments, texts);
+      await cachePut("translations", trKey, { cues, sourceLanguage: transcript.language });
+      done(cues, transcript.language, "transcript");
+    });
   }
 
-  // 3. New video.
-  progress("getting the audio", 0);
-  const audio = await decodeAudioFile(url);
-  const result = await transcribeAndTranslate(audio, msg, job, progress);
-  await cachePut("transcripts", tKey, result.transcript);
-  await cachePut("translations", trKey, { cues: result.cues, sourceLanguage: result.transcript.language });
-  cachePrune();
-  done(result.cues, result.transcript.language, "");
+  // 3. New video. Without an audio file, the tab listens to the video and
+  //    sends what it heard (outside the queue, so other tabs aren't held up).
+  let audio = null;
+  if (!url) {
+    const heard = receiveAudio(job);
+    // Load the models meanwhile.
+    preloadTranslators(null, targetLanguage, tabId);
+    getAsr(!speechModel || speechModel === "auto" ? "base" : speechModel, tabId).catch(() => {});
+    notify({ type: "FOL_VIDEO_NEED_AUDIO", tabId, jobId });
+    audio = await heard;
+  }
+  return serial(async () => {
+    if (job.cancelled) throw new Error("cancelled");
+    if (!audio) {
+      progress("getting the audio", 0);
+      audio = await decodeAudioFile(url);
+    }
+    const result = await transcribeAndTranslate(audio, msg, job, progress);
+    await cachePut("transcripts", tKey, result.transcript);
+    await cachePut("translations", trKey, { cues: result.cues, sourceLanguage: result.transcript.language });
+    cachePrune();
+    done(result.cues, result.transcript.language, "");
+  });
 }
 
 // One chunk at a time: the models are not safe to run concurrently.
@@ -452,7 +488,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === "FOL_VIDEO_PROCESS") {
     jobs.set(msg.jobId, { cancelled: false });
     sendResponse({ ok: true });
-    serial(() => processVideo(msg))
+    processVideo(msg)
       .catch((e) => {
         if (String(e && e.message) === "cancelled") return;
         console.error("fol: video translation failed", e);
@@ -463,7 +499,24 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg.type === "FOL_VIDEO_CANCEL") {
     const job = jobs.get(msg.jobId);
-    if (job) job.cancelled = true;
+    if (job) {
+      job.cancelled = true;
+      if (job.audio) job.audio.reject(new Error("cancelled"));
+    }
+    return;
+  }
+  if (msg.type === "FOL_SCAN_ALIVE" || msg.type === "FOL_SCAN_AUDIO" || msg.type === "FOL_SCAN_END") {
+    const job = jobs.get(msg.jobId);
+    if (!job || !job.audio) { sendResponse({ ok: false, error: "no such job" }); return; }
+    job.audio.poke();
+    if (msg.type === "FOL_SCAN_AUDIO") job.audio.parts.push([msg.offset, decodePcm(msg.pcm)]);
+    if (msg.type === "FOL_SCAN_END") {
+      const audio = new Float32Array(Math.ceil(msg.duration * RATE));
+      for (const [offset, pcm] of job.audio.parts) audio.set(pcm.subarray(0, Math.max(0, audio.length - Math.round(offset * RATE))), Math.round(offset * RATE));
+      job.audio.parts = [];
+      job.audio.resolve(audio);
+    }
+    sendResponse({ ok: true });
     return;
   }
   if (msg.type === "FOL_ASR_RUN") {

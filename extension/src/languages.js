@@ -19,8 +19,24 @@ var FOL_DEFAULT_SETTINGS = {
   // "auto": base (fast) for English and Italian, large-v3-turbo for Albanian,
   // which the small models transcribe poorly. "base", "small", "turbo": use
   // that model for every language.
-  speechModel: "auto"
+  speechModel: "auto",
+  // Look of the translated text (src/themes.css).
+  subtitleTheme: "gold",
+  // Size of the translated text: a multiplier on the normal size (src/themes.css).
+  subtitleSize: "large"
 };
+
+var FOL_THEMES = [
+  { id: "gold", name: "Night gold", detail: "Yellow on black · contrast 17.2 : 1" },
+  { id: "sun", name: "Signal yellow", detail: "Black on yellow · contrast 15.6 : 1" },
+  { id: "blue", name: "Deep blue", detail: "White on navy · contrast 15.3 : 1" }
+];
+
+var FOL_SIZES = [
+  { id: "large", name: "Large" },
+  { id: "xlarge", name: "Extra large" },
+  { id: "largest", name: "Largest" }
+];
 
 // Pick the closest supported language for a browser locale like "sq-AL".
 function folMatchLanguage(locale) {

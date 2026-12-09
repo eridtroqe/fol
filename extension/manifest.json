@@ -37,10 +37,17 @@
       ],
       "css": [
         "src/content.css",
-        "captions/overlay.css"
+        "captions/overlay.css",
+        "src/themes.css"
       ],
       "run_at": "document_idle",
       "all_frames": false
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["fonts/*.woff2"],
+      "matches": ["https://*.facebook.com/*", "https://*.instagram.com/*", "https://*.tiktok.com/*"]
     }
   ],
   "options_ui": {

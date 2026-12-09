@@ -31,6 +31,12 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   if (stored.speechModel && !["auto", "base", "small", "turbo"].includes(stored.speechModel)) {
     missing.speechModel = "auto";
   }
+  if (stored.subtitleTheme && !FOL_THEMES.some((t) => t.id === stored.subtitleTheme)) {
+    missing.subtitleTheme = FOL_DEFAULT_SETTINGS.subtitleTheme;
+  }
+  if (stored.subtitleSize && !FOL_SIZES.some((s) => s.id === stored.subtitleSize)) {
+    missing.subtitleSize = FOL_DEFAULT_SETTINGS.subtitleSize;
+  }
   if (Object.keys(missing).length) await chrome.storage.sync.set(missing);
 
   if (details.reason === "install") chrome.runtime.openOptionsPage();

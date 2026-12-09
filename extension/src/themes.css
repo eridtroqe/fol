@@ -1,0 +1,91 @@
+/* fol: subtitle themes for translated text (spoken audio and captions).
+ *
+ * Chosen in Settings and set on <html data-fol-theme="…">. All three are made
+ * for people who don't see well: a solid box (nothing of the video shows
+ * through the letters), contrast far above WCAG AAA (7:1), large bold letters in
+ * Atkinson Hyperlegible (a typeface from the Braille Institute whose letters are
+ * hard to confuse: I/l/1, O/0, rn/m), and a bright ring around the box so it
+ * stays visible on both dark and bright scenes. Each also looks unlike the
+ * platforms' own (white) captions.
+ *
+ *   gold    Night gold     yellow #FFEB3B on black     17.2:1
+ *   sun     Signal yellow  black on yellow #FFDD00     15.6:1
+ *   blue    Deep blue      white on navy #002060       15.3:1
+ *
+ * Text size (<html data-fol-size="…">) scales the letters on top of any theme:
+ * large 1×, xlarge 1.3×, largest 1.6×.
+ */
+@font-face {
+  font-family: "fol Hyperlegible";
+  font-weight: 700;
+  font-display: swap;
+  src: url("chrome-extension://__MSG_@@extension_id__/fonts/atkinson-hyperlegible-latin-700-normal.woff2") format("woff2");
+}
+
+:root, [data-fol-theme="gold"] {
+  --fol-sub-fg: #ffeb3b;
+  --fol-sub-bg: #000;
+  --fol-sub-border: #000;
+  --fol-sub-ring: rgba(255, 255, 255, 0.7);
+  --fol-sub-accent: #ffeb3b;
+  --fol-tag-fg: #000;
+  --fol-tag-bg: #ffeb3b;
+}
+[data-fol-size="xlarge"] { --fol-sub-scale: 1.3; }
+[data-fol-size="largest"] { --fol-sub-scale: 1.6; }
+
+[data-fol-theme="sun"] {
+  --fol-sub-fg: #000;
+  --fol-sub-bg: #ffdd00;
+  --fol-sub-border: #000;
+  --fol-sub-ring: #fff;
+  --fol-sub-accent: #000;
+  --fol-tag-fg: #ffdd00;
+  --fol-tag-bg: #000;
+}
+[data-fol-theme="blue"] {
+  --fol-sub-fg: #fff;
+  --fol-sub-bg: #002060;
+  --fol-sub-border: #002060;
+  --fol-sub-ring: #9be1ff;
+  --fol-sub-accent: #9be1ff;
+  --fol-tag-fg: #002060;
+  --fol-tag-bg: #9be1ff;
+}
+
+.fol-subtitles:not(.fol-status),
+.fol-sub-text {
+  box-sizing: border-box;
+  padding: 0.3em 0.7em 0.35em calc(0.7em + 6px);
+  border: 3px solid var(--fol-sub-border);
+  border-radius: 10px;
+  background: var(--fol-sub-bg);
+  color: var(--fol-sub-fg);
+  outline: none;
+  /* accent stripe on the left, bright ring around, soft shadow below */
+  box-shadow: inset 6px 0 0 var(--fol-sub-accent), 0 0 0 2px var(--fol-sub-ring), 0 6px 18px rgba(0, 0, 0, 0.55);
+  /* !important: Facebook sets its own font on every element. */
+  font-family: "fol Hyperlegible", "Atkinson Hyperlegible", Verdana, system-ui, sans-serif !important;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  word-spacing: 0.08em;
+  text-align: center;
+  text-shadow: none;
+  -webkit-font-smoothing: antialiased;
+}
+.fol-subtitles:not(.fol-status)[data-lang]::before,
+.fol-sub-text[data-lang]::before {
+  content: attr(data-lang);
+  display: inline-block;
+  margin-right: 0.55em;
+  padding: 0.05em 0.45em;
+  border-radius: 999px;
+  background: var(--fol-tag-bg);
+  color: var(--fol-tag-fg);
+  font-size: 0.6em;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.5;
+  vertical-align: 0.25em;
+}

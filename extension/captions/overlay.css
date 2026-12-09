@@ -11,36 +11,11 @@
   transition: opacity 120ms ease;
 }
 .fol-sub-overlay[hidden] { display: none !important; }
-/* High-contrast style that also looks different from the platform's own
-   captions (which are almost always white): yellow #FFEB3B on solid black is
-   a 17.2:1 contrast ratio (WCAG AAA needs 7:1). The solid box hides whatever
-   is behind it, the light outline keeps its edge visible on dark video, and the
-   language tag shows which line is the translation. */
+/* Colours, border and typeface come from src/themes.css. */
 .fol-sub-text {
   max-width: 100%;
-  padding: 0.25em 0.6em;
-  border-radius: 6px;
-  background: #000;
-  color: #ffeb3b;
-  outline: 1.5px solid rgba(255, 255, 255, 0.55);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.6);
-  font: 700 clamp(15px, 2.6vw, 24px)/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  letter-spacing: 0.01em;
-  text-align: center;
+  font-size: calc(clamp(17px, 2.9vw, 26px) * var(--fol-sub-scale, 1));
   white-space: pre-wrap;
-}
-.fol-sub-text[data-lang]::before {
-  content: attr(data-lang);
-  display: inline-block;
-  margin-right: 0.5em;
-  padding: 0 0.35em;
-  border-radius: 3px;
-  background: #ffeb3b;
-  color: #000;
-  font-size: 0.62em;
-  font-weight: 800;
-  line-height: 1.5;
-  vertical-align: 0.2em;
 }
 /* Applied to the platform's own caption element when "hide original" is on. */
 .fol-hide-original { opacity: 0 !important; }

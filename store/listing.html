@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fol Store Listing</title>
+<meta name="claude:search" content="Chrome Web Store listing text for fol, a video translation extension, in English, Italian and Albanian. Each language has a short summary and a full description, each with a character count and a Copy button for pasting into the store dashboard. A plain, formal page with one section per language.">
+<style>
+/*
+VOICE: plain and practical; copy sheets for a form.
+IDEA: a translator's handoff sheet, one ruled block per language.
+PICTURE: the text blocks themselves, ready to copy.
+COLOUR and TYPE: black on white (white on near-black at night), one blue for actions; system sans.
+LAYOUT: one column under 760px, language links on top, summary then description per language.
+*/
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121316);--ink:light-dark(#16171a,#ececef);--mute:light-dark(#5b5e66,#a3a6ad);--rule:light-dark(#dcdde1,#2d2f35);--tint:light-dark(#f4f5f7,#1b1c20);--act:light-dark(#2f4ac2,#9db0ff);--ok:light-dark(#1d7a46,#6fd39b);--bad:light-dark(#b3261e,#ff8a80)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
+main{max-width:760px;margin:0 auto;padding:clamp(28px,5vw,64px) max(5vw,16px) 64px}
+h1{font-size:clamp(32px,5vw,44px);line-height:1.05;margin:0 0 12px;text-wrap:balance}
+h2{font-size:26px;line-height:1.2;margin:0 0 18px}
+h3{font-size:17px;margin:0}
+p{margin:0 0 12px}
+a{color:var(--act);text-underline-offset:2px}
+.intro{color:var(--mute);max-width:64ch}
+.scroll{display:flex;gap:8px;overflow-x:auto;margin:20px 0 8px;padding-bottom:4px}
+.scroll a{flex:none;display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border:1px solid var(--rule);border-radius:999px;text-decoration:none;color:var(--ink);font-weight:600}
+.scroll a:hover{border-color:var(--ink)}
+section{padding-top:40px;margin-top:40px;border-top:2px solid var(--ink)}
+.field{margin-bottom:28px}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-bottom:8px}
+.count{color:var(--mute);font-size:14px;white-space:nowrap}
+.count.over{color:var(--bad);font-weight:600}
+button{margin-inline-start:auto;font:600 15px/1 inherit;min-height:44px;padding:0 18px;border-radius:8px;border:1px solid var(--act);background:transparent;color:var(--act);cursor:pointer}
+button:hover{background:var(--tint)}
+button:focus-visible,.scroll a:focus-visible{outline:2px solid var(--act);outline-offset:2px}
+button.done{border-color:var(--ok);color:var(--ok)}
+.text{margin:0;padding:16px 18px;background:var(--tint);border:1px solid var(--rule);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.6 inherit}
+.where{font-size:14px;color:var(--mute);margin:8px 0 0}
+html{scroll-padding-top:24px}
+@media(max-width:600px){button{margin-inline-start:0}.bar{justify-content:space-between}}
+</style>
+</head>
+<body>
+<main>
+<h1>fol Store Listing</h1>
+<p class="intro">Text for the Chrome Web Store, in English, Italian and Albanian. Each language has a summary (the store allows 132 characters) and a full description. The store shows plain text only, so the bullets and capital headings are typed characters.</p>
+<nav class="scroll" aria-label="Languages"><a href="#english">English</a><a href="#italian">Italiano</a><a href="#albanian">Shqip</a></nav>
+
+<section id="english" lang="en">
+<h2>English</h2>
+<div class="field">
+<div class="bar"><h3>Summary</h3><span class="count" data-max="132"></span><button type="button">Copy</button></div>
+<pre class="text">Translate Facebook, Instagram and TikTok videos into English, Italian or Albanian. Speech is translated privately on your device.</pre>
+<p class="where">This is the <code>description</code> in <code>manifest.json</code>.</p>
+</div>
+<div class="field">
+<div class="bar"><h3>Description</h3><span class="count" data-max="16000"></span><button type="button">Copy</button></div>
+<pre class="text">fol translates the videos you watch on Facebook, Instagram and TikTok into your language. Press Translate on a video, and fol listens to it, writes down what is said and shows it as subtitles in English, Italian or Albanian.
+
+HOW IT WORKS
+• Press "Translate → EN" (or your language) on any video.
+• The video pauses while fol translates it, with the progress shown on the video.
+• Then it continues from where it was, with timed subtitles in your language. Rewinding and skipping use the same subtitles, so nothing is translated twice.
+• Translations of your last 300 videos are saved on your computer, so when you reopen a video they appear straight away.
+• If a video already has captions, fol translates those automatically too.
+
+PRIVATE BY DESIGN
+• Speech recognition (Whisper) and translation run inside your browser. The video's audio never leaves your computer.
+• No account, no ads, no usage tracking. fol doesn't collect or sell any data.
+• One exception, so you know: when a video already shows captions and Chrome can't translate that language pair on your device, the caption text is sent to Google Translate. You can turn caption translation off in Settings.
+
+EASY TO READ
+• Large, bold subtitles in Atkinson Hyperlegible, a typeface made by the Braille Institute for people with low vision.
+• Three high-contrast themes: Night gold (yellow on black), Signal yellow (black on yellow) and Deep blue (white on navy), all above the WCAG AAA contrast level.
+• Three text sizes: Large, Extra large and Largest.
+• You can hide the site's own captions while fol is translating.
+
+LANGUAGES
+fol understands and translates English, Italian and Albanian, in any direction. It recognizes on its own which of the three is being spoken.
+
+GOOD TO KNOW
+• The first time you translate, fol downloads its speech and translation models (a few hundred megabytes; the Albanian speech model alone is about 570 MB). Your browser keeps them, so this happens only once.
+• On a recent computer, a 2½-minute video is usually ready in 20 to 30 seconds.
+• Works on facebook.com, instagram.com and tiktok.com in Chrome 116 or later.
+• fol is an independent project, not affiliated with Meta, TikTok or Google.
+
+Privacy policy: https://eridtroqe.github.io/fol/privacy.html</pre>
+</div>
+</section>
+
+<section id="italian" lang="it">
+<h2>Italiano</h2>
+<div class="field">
+<div class="bar"><h3>Summary</h3><span class="count" data-max="132"></span><button type="button">Copy</button></div>
+<pre class="text">Traduci i video di Facebook, Instagram e TikTok in italiano, inglese o albanese. L'audio viene tradotto sul tuo dispositivo.</pre>
+<p class="where" lang="en">Shown in the Italian listing only once the extension has an <code>_locales/it</code> folder.</p>
+</div>
+<div class="field">
+<div class="bar"><h3>Description</h3><span class="count" data-max="16000"></span><button type="button">Copy</button></div>
+<pre class="text">fol traduce nella tua lingua i video che guardi su Facebook, Instagram e TikTok. Premi il pulsante "Translate" su un video: fol lo ascolta, trascrive quello che viene detto e te lo mostra come sottotitoli in italiano, inglese o albanese.
+
+COME FUNZIONA
+• Premi "Translate → IT" (o il codice della tua lingua) su un video.
+• Il video si mette in pausa mentre fol lo traduce, e l'avanzamento compare sul video.
+• Poi riprende da dove si era fermato, con i sottotitoli sincronizzati nella tua lingua. Se torni indietro o salti avanti, fol usa gli stessi sottotitoli: niente viene tradotto due volte.
+• Le traduzioni degli ultimi 300 video restano salvate sul tuo computer, così quando riapri un video le vedi subito.
+• Se un video ha già i sottotitoli, fol traduce automaticamente anche quelli.
+
+PRIVACY PRIMA DI TUTTO
+• Il riconoscimento vocale (Whisper) e la traduzione funzionano all'interno del browser. L'audio del video non lascia mai il tuo computer.
+• Nessun account, nessuna pubblicità, nessun tracciamento. fol non raccoglie né vende alcun dato.
+• Un'unica eccezione, per trasparenza: quando un video mostra già dei sottotitoli e Chrome non può tradurre quella coppia di lingue sul tuo dispositivo, il testo dei sottotitoli viene inviato a Google Traduttore. Puoi disattivare la traduzione dei sottotitoli nelle impostazioni.
+
+FACILE DA LEGGERE
+• Sottotitoli grandi e in grassetto con Atkinson Hyperlegible, un carattere creato dal Braille Institute per le persone ipovedenti.
+• Tre temi ad alto contrasto: Night gold (giallo su nero), Signal yellow (nero su giallo) e Deep blue (bianco su blu notte), tutti oltre il livello di contrasto AAA delle WCAG.
+• Tre dimensioni del testo: Large, Extra large e Largest.
+• Puoi nascondere i sottotitoli originali del sito mentre fol traduce.
+
+LINGUE
+fol capisce e traduce italiano, inglese e albanese, in tutte le direzioni. Riconosce da solo quale delle tre lingue viene parlata.
+
+BUONO A SAPERSI
+• La prima volta che traduci, fol scarica i modelli di riconoscimento vocale e di traduzione (alcune centinaia di megabyte; il solo modello vocale per l'albanese pesa circa 570 MB). Il browser li conserva, quindi succede una volta sola.
+• Su un computer recente, un video di 2 minuti e mezzo è di solito pronto in 20-30 secondi.
+• Funziona su facebook.com, instagram.com e tiktok.com con Chrome 116 o versioni successive.
+• fol è un progetto indipendente, non affiliato a Meta, TikTok o Google.
+
+Informativa sulla privacy (in inglese): https://eridtroqe.github.io/fol/privacy.html</pre>
+</div>
+</section>
+
+<section id="albanian" lang="sq">
+<h2>Shqip</h2>
+<div class="field">
+<div class="bar"><h3>Summary</h3><span class="count" data-max="132"></span><button type="button">Copy</button></div>
+<pre class="text">Përkthe videot e Facebook, Instagram dhe TikTok në shqip, anglisht ose italisht. Zëri përkthehet privatisht në pajisjen tënde.</pre>
+<p class="where" lang="en">Shown in the Albanian listing only once the extension has an <code>_locales/sq</code> folder.</p>
+</div>
+<div class="field">
+<div class="bar"><h3>Description</h3><span class="count" data-max="16000"></span><button type="button">Copy</button></div>
+<pre class="text">fol i përkthen në gjuhën tënde videot që shikon në Facebook, Instagram dhe TikTok. Shtyp butonin "Translate" në një video: fol e dëgjon, shkruan çfarë thuhet dhe ta shfaq si titra në shqip, anglisht ose italisht.
+
+SI FUNKSIONON
+• Shtyp "Translate → SQ" (ose kodin e gjuhës sate) në një video.
+• Videoja ndalon ndërsa fol e përkthen, dhe ecuria shfaqet mbi video.
+• Pastaj vazhdon nga aty ku ishte, me titra të sinkronizuara në gjuhën tënde. Nëse kthehesh pas ose kalon përpara, fol përdor të njëjtat titra: asgjë nuk përkthehet dy herë.
+• Përkthimet e 300 videove të fundit ruhen në kompjuterin tënd, kështu që kur e hap sërish një video, titrat shfaqen menjëherë.
+• Nëse një video ka tashmë titra, fol i përkthen edhe ato automatikisht.
+
+PRIVATËSIA NË RADHË TË PARË
+• Njohja e zërit (Whisper) dhe përkthimi bëhen brenda shfletuesit. Audioja e videos nuk largohet kurrë nga kompjuteri yt.
+• Pa llogari, pa reklama, pa gjurmim. fol nuk mbledh dhe nuk shet asnjë të dhënë.
+• Një përjashtim i vetëm, që ta dish: kur një video shfaq tashmë titra dhe Chrome nuk mund ta përkthejë atë çift gjuhësh në pajisjen tënde, teksti i titrave i dërgohet Google Translate. Përkthimin e titrave mund ta çaktivizosh te cilësimet.
+
+E LEHTË PËR T'U LEXUAR
+• Titra të mëdha dhe të theksuara me shkronjat Atkinson Hyperlegible, të krijuara nga Braille Institute për njerëzit me shikim të dobët.
+• Tre tema me kontrast të lartë: Night gold (e verdhë mbi të zezë), Signal yellow (e zezë mbi të verdhë) dhe Deep blue (e bardhë mbi blu të errët), të gjitha mbi nivelin AAA të kontrastit sipas WCAG.
+• Tre madhësi teksti: Large, Extra large dhe Largest.
+• Mund t'i fshehësh titrat origjinale të faqes ndërsa fol përkthen.
+
+GJUHËT
+fol kupton dhe përkthen shqip, anglisht dhe italisht, në çdo drejtim. E dallon vetë se cila nga të trija po flitet.
+
+MIRË TË DIHET
+• Herën e parë që përkthen, fol shkarkon modelet e njohjes së zërit dhe të përkthimit (disa qindra megabajt; vetëm modeli i zërit për shqipen është rreth 570 MB). Shfletuesi i ruan, ndaj kjo ndodh vetëm një herë.
+• Në një kompjuter bashkëkohor, një video prej 2 minutash e gjysmë zakonisht është gati brenda 20-30 sekondave.
+• Funksionon në facebook.com, instagram.com dhe tiktok.com me Chrome 116 ose më të ri.
+• fol është projekt i pavarur, pa lidhje me Meta, TikTok apo Google.
+
+Politika e privatësisë (në anglisht): https://eridtroqe.github.io/fol/privacy.html</pre>
+</div>
+</section>
+</main>
+<script>
+{
+  for (const field of document.querySelectorAll('.field')) {
+    const text = field.querySelector('.text');
+    const count = field.querySelector('.count');
+    const btn = field.querySelector('button');
+    const max = Number(count.dataset.max);
+    const n = [...text.textContent].length;
+    count.textContent = n.toLocaleString() + ' / ' + max.toLocaleString() + ' characters';
+    if (n > max) count.classList.add('over');
+    btn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(text.textContent);
+        btn.textContent = 'Copied';
+        btn.classList.add('done');
+      } catch {
+        const r = document.createRange();
+        r.selectNodeContents(text);
+        const s = getSelection();
+        s.removeAllRanges();
+        s.addRange(r);
+        btn.textContent = 'Selected: press ⌘C';
+      }
+      setTimeout(() => { btn.textContent = 'Copy'; btn.classList.remove('done'); }, 2000);
+    });
+  }
+}
+</script>
+</body>
+</html>

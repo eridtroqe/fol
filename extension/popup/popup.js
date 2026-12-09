@@ -6,6 +6,16 @@ for (const lang of FOL_LANGUAGES) select.add(new Option(lang.name, lang.code));
 chrome.storage.sync.get(FOL_DEFAULT_SETTINGS).then((s) => (select.value = s.targetLanguage));
 select.addEventListener("change", () => chrome.storage.sync.set({ targetLanguage: select.value }));
 
+const themeSelect = document.getElementById("subtitleTheme");
+for (const t of FOL_THEMES) themeSelect.add(new Option(t.name + " (" + t.detail.split(" · ")[0].toLowerCase() + ")", t.id));
+chrome.storage.sync.get(FOL_DEFAULT_SETTINGS).then((s) => (themeSelect.value = s.subtitleTheme));
+themeSelect.addEventListener("change", () => chrome.storage.sync.set({ subtitleTheme: themeSelect.value }));
+
+const sizeSelect = document.getElementById("subtitleSize");
+for (const s of FOL_SIZES) sizeSelect.add(new Option(s.name, s.id));
+chrome.storage.sync.get(FOL_DEFAULT_SETTINGS).then((s) => (sizeSelect.value = s.subtitleSize));
+sizeSelect.addEventListener("change", () => chrome.storage.sync.set({ subtitleSize: sizeSelect.value }));
+
 document.getElementById("openOptions").addEventListener("click", () => chrome.runtime.openOptionsPage());
 
 const PLATFORM_NAMES = { facebook: "Facebook", instagram: "Instagram", tiktok: "TikTok" };

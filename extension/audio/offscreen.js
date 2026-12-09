@@ -44,6 +44,26 @@ const OPUS = {
   "sq>en": "fintutto/opus-mt-sq-en"
 };
 const FALLBACK_MODEL = "Xenova/m2m100_418M"; // ~640 MB; covers all three languages
+
+// Every model is downloaded at a fixed Hugging Face commit, so an author
+// changing or force-pushing a model can't change what fol runs. To move to a
+// newer version, take the "sha" from https://huggingface.co/api/models/<id>,
+// then run `npm test`. Changing a hash makes users download that model again.
+const MODEL_REVISIONS = {
+  "onnx-community/whisper-base": "27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c",
+  "onnx-community/whisper-small": "36050c46d777d46dc4b5f43f6d90574fc38f8732",
+  "onnx-community/whisper-large-v3-turbo": "360ebcde2559d60bb474678be3c1de9ef347d01a",
+  "Xenova/opus-mt-en-it": "075406e3c8c2c30634d4a1bd8f00c21d9e162011",
+  "Xenova/opus-mt-it-en": "fd0b89b9c052adc1f2f64152f555aa17353728be",
+  "fintutto/opus-mt-en-sq": "adbd4cd37b470b437a69f693cbcc836747bb04d1",
+  "fintutto/opus-mt-sq-en": "abaf511b1932ca42f33b242156f038672a72cc2e",
+  "Xenova/m2m100_418M": "9c374f0b7aca709787cea97b047bfbbd1559d177"
+};
+function pinned(id) {
+  const revision = MODEL_REVISIONS[id];
+  if (!revision) throw new Error("fol: no pinned revision for model " + id);
+  return revision;
+}
 const WHISPER_TO_ISO = { jw: "jv", haw: "haw" };
 
 let device = null;
@@ -95,12 +115,13 @@ function getAsr(size, tabId) {
           ? { device: "webgpu", dtype: { encoder_model: "fp32", decoder_model_merged: "q4" } }
           : { device: "wasm", dtype: { encoder_model: "q8", decoder_model_merged: "q8" } };
       try {
-        return (await pipeline("automatic-speech-recognition", id, { ...opts, progress_callback: onProgress }));
+        return (await pipeline("automatic-speech-recognition", id, { ...opts, revision: pinned(id), progress_callback: onProgress }));
       } catch (e) {
         if (dev !== "webgpu") throw e;
         console.warn("fol: WebGPU failed, using WebAssembly", e);
         device = "wasm";
         return (await pipeline("automatic-speech-recognition", id, {
+          revision: pinned(id),
           device: "wasm", dtype: large ? { encoder_model: "q4", decoder_model_merged: "q4" } : { encoder_model: "q8", decoder_model_merged: "q8" },
           progress_callback: onProgress
         }));
@@ -118,7 +139,7 @@ const mtCache = new Map();
 function getTranslator(model, tabId) {
   if (!mtCache.has(model)) {
     const p = pipeline("translation", model, {
-      device: "wasm", dtype: "q8", progress_callback: progressReporter(tabId, "offline translator")
+      revision: pinned(model), device: "wasm", dtype: "q8", progress_callback: progressReporter(tabId, "offline translator")
     });
     p.catch(() => mtCache.delete(model));
     mtCache.set(model, p);

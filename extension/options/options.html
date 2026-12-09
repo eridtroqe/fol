@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <title>fol settings</title>
+  <link rel="stylesheet" href="../src/themes.css">
   <link rel="stylesheet" href="options.css">
 </head>
 <body>
@@ -14,6 +15,16 @@
       <span>Your native language</span>
       <select id="targetLanguage"></select>
     </label>
+
+    <fieldset class="themes">
+      <legend>Look of the translated text</legend>
+      <p class="hint">All three are made to be easy to read for people who don't see well: large letters, a solid box and very high contrast.</p>
+      <div class="sizes" role="radiogroup" aria-label="Text size">
+        <span class="sizes-label">Text size</span>
+        <div id="sizes" class="size-list"></div>
+      </div>
+      <div id="themes" class="theme-list" role="radiogroup" aria-label="Colours"></div>
+    </fieldset>
 
     <label class="field">
       <span>Speech recognition model (runs on this computer, audio never leaves it)</span>

@@ -30,8 +30,14 @@ videos on **Facebook, Instagram and TikTok** into the user's native language.
     A 2½-minute reel is ready in about 20 to 30 seconds.
 - **Caption translation.** When a video already shows captions, they are
   translated automatically (see `extension/captions/README.md`).
-- Translations are drawn in yellow on solid black (17.2:1 contrast) with a
-  language tag, so they don't get mixed up with the video's own captions.
+- **Easy-to-read subtitles.** Translations are shown in a solid box with
+  large, bold letters in Atkinson Hyperlegible (a typeface made by the Braille
+  Institute for people with low vision) and a language tag, so they can't be
+  mixed up with the video's own captions. Pick one of three themes in Settings
+  or the popup: **Night gold** (yellow on black, 17.2:1 contrast), **Signal
+  yellow** (black on yellow, 15.6:1) or **Deep blue** (white on navy, 15.3:1).
+  WCAG's highest level (AAA) asks for 7:1. Text size can be set too: **Large**,
+  **Extra large** (1.3×) or **Largest** (1.6×).
 - Settings page and popup to pick your language and the speech model.
 
 ## Try it
@@ -71,6 +77,8 @@ extension/
   src/background.js    service worker: settings, per-tab video counts, finds videos' audio files, starts the speech engine
   src/content.js       finds <video> players and adds the overlay
   src/content.css      overlay styles
+  src/themes.css       subtitle themes (colours, typeface) and text sizes
+  fonts/               Atkinson Hyperlegible Bold (SIL Open Font License, OFL.txt)
   src/languages.js     language list and default settings (shared)
   audio/capture.js     live mode: reads a playing video's audio and cuts it into chunks at pauses
   audio/offscreen.*    hidden page that runs Whisper and the offline translators

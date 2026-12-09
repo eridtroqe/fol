@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fol Privacy Policy</title>
+<meta name="claude:search" content="The privacy policy of fol, a Chrome extension that translates the audio and captions of social videos. It explains what data the extension handles, where each piece goes and how long it is kept. Set as a plain, formal document with a summary table and numbered sections.">
+<meta name="description" content="What the fol Chrome extension does with your data: audio is processed on your device, nothing is sold or tracked.">
+<style>
+/*
+VOICE: formal, calm, plain; a legal notice that is easy to read.
+IDEA: a well-set memo, the kind printed and filed.
+PICTURE: the summary table, which answers the whole question at a glance.
+COLOUR and TYPE: black on white (white on near-black at night), one blue for links; system sans for text.
+LAYOUT: one column under 720px wide, summary first, sections with plain headings.
+*/
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121316);--ink:light-dark(#16171a,#ececef);--mute:light-dark(#5b5e66,#a3a6ad);--rule:light-dark(#dcdde1,#2d2f35);--tint:light-dark(#f4f5f7,#1b1c20);--link:light-dark(#2f4ac2,#9db0ff)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
+main{max-width:720px;margin:0 auto;padding:clamp(32px,6vw,72px) max(5vw,18px) 64px}
+h1{font-size:clamp(32px,5vw,44px);line-height:1.05;margin:0 0 12px;text-wrap:balance;letter-spacing:-.01em}
+h2{font-size:22px;line-height:1.25;margin:44px 0 10px;text-wrap:balance}
+p,ul{margin:0 0 14px}
+ul{padding-inline-start:22px}
+li{margin-bottom:6px}
+a{color:var(--link);text-underline-offset:2px}
+a:focus-visible{outline:2px solid var(--link);outline-offset:2px;border-radius:2px}
+code{font:15px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--tint);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+.meta{color:var(--mute);font-size:15px;margin-bottom:28px}
+.lede{font-size:19px;line-height:1.55;border-inline-start:3px solid var(--ink);padding:2px 0 2px 16px;margin:0 0 28px}
+table{width:100%;border-collapse:collapse;font-size:15px;line-height:1.45;margin:8px 0 6px}
+th,td{text-align:start;vertical-align:top;padding:10px 12px 10px 0;border-bottom:1px solid var(--rule)}
+th{font-weight:600;border-bottom:2px solid var(--ink)}
+td:first-child{font-weight:600;width:24%}
+.note{color:var(--mute);font-size:15px}
+footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--rule);color:var(--mute);font-size:15px}
+@media(max-width:600px){body{font-size:16px}.lede{font-size:17px}table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7em;width:auto}.stack td::before{content:attr(data-l);float:inline-start;width:6.5em;margin-inline-start:-7em;color:var(--mute);font-weight:400;white-space:normal}.stack td:empty{display:none}}
+</style>
+</head>
+<body>
+<main>
+<h1>fol Privacy Policy</h1>
+<p class="meta">Effective 9 December 2026 · Applies to the fol Chrome extension, version 0.1.0 and later</p>
+
+<p class="lede">fol has no accounts, no analytics and no ads, and the developer receives none of your data. Video audio is turned into text and translated on your own computer. The one exception: when a video already shows captions and Chrome can't translate them on your device, fol sends the caption text to Google's translation service.</p>
+
+<h2>What fol handles, and where it goes</h2>
+<table class="stack">
+<thead><tr><th>Data</th><th>Where it goes</th><th>How long it is kept</th></tr></thead>
+<tbody>
+<tr><td data-l="Data">Video audio</td><td data-l="Where it goes">Stays on your computer. The speech model runs inside the extension.</td><td data-l="Kept">Not stored. Only the resulting text is saved (next row).</td></tr>
+<tr><td data-l="Data">Transcripts and translated subtitles</td><td data-l="Where it goes">The extension's own storage on your computer.</td><td data-l="Kept">The last 300 videos. Older ones are deleted automatically, and all are deleted when you uninstall fol.</td></tr>
+<tr><td data-l="Data">Caption text shown on a video</td><td data-l="Where it goes">Translated on your device by Chrome when it can. Otherwise sent to Google (<code>translate.googleapis.com</code>).</td><td data-l="Kept">In memory only, cleared when the browser stops the extension's background process.</td></tr>
+<tr><td data-l="Data">Addresses of video files on Facebook and Instagram</td><td data-l="Where it goes">Read on your computer, so fol can find a video's audio track.</td><td data-l="Kept">Per tab, at most 40. Deleted when you close the tab or the browser.</td></tr>
+<tr><td data-l="Data">Your settings</td><td data-l="Where it goes">Chrome's extension storage. If Chrome sync is on, Google syncs them between your browsers.</td><td data-l="Kept">Until you change them or uninstall fol.</td></tr>
+</tbody>
+</table>
+<p class="note">The developer of fol runs no server and never receives any of the data above.</p>
+
+<h2>1. Audio translation stays on your device</h2>
+<p>When you press <strong>Translate</strong> on a video, fol downloads that video's audio from the same Facebook, Instagram or TikTok servers your page is already loading it from. It then transcribes and translates the audio with speech and translation models that run inside the extension. The audio is never uploaded anywhere.</p>
+<p>The models themselves are downloaded once from <a href="https://huggingface.co">Hugging Face</a> and cached by your browser. Like any download, Hugging Face can see your IP address and which model files were requested. No audio, text or information about the videos you watch is sent with those requests.</p>
+
+<h2>2. Caption translation may use Google</h2>
+<p>If a video already shows captions, fol reads the caption text from the page and translates it. It first uses Chrome's built-in on-device translator, if that language pair is installed in your browser. If it isn't, the caption text and the target language are sent to Google's translation service at <code>translate.googleapis.com</code>. Google handles that request under the <a href="https://policies.google.com/privacy">Google Privacy Policy</a>. Only the caption text is sent: no account details, no video, and no address of the page you are on.</p>
+<p>To stop this, turn off <strong>Show translated subtitles</strong> in fol's settings. fol then no longer reads or translates captions.</p>
+
+<h2>3. What fol does not do</h2>
+<ul>
+<li>It does not collect, sell, rent or share personal information.</li>
+<li>It has no analytics, crash reporting, tracking or advertising.</li>
+<li>It does not ask you to sign in, and it does not read your messages, posts, contacts or account details.</li>
+<li>It runs only on facebook.com, instagram.com and tiktok.com. It does not see what you do on other sites.</li>
+<li>It does not use your data for anything except translating the videos you watch.</li>
+</ul>
+
+<h2>4. Why fol asks for its permissions</h2>
+<ul>
+<li><strong>Access to Facebook, Instagram and TikTok</strong>: to find videos on the page, show the Translate button and draw subtitles over the video.</li>
+<li><strong>Access to Facebook and Instagram media servers</strong> (<code>fbcdn.net</code>, <code>cdninstagram.com</code>) and <strong>webRequest</strong>: these sites stream audio and video as separate files. fol notes the address of each video's audio file, so it can download the whole audio track when you press Translate.</li>
+<li><strong>Access to <code>translate.googleapis.com</code></strong>: the caption translation fallback described in section 2.</li>
+<li><strong>offscreen</strong>: runs the speech model in a hidden extension page, so it stays loaded between videos.</li>
+<li><strong>storage</strong>: saves your settings and the subtitles fol has already made.</li>
+</ul>
+
+<h2>5. Your choices</h2>
+<ul>
+<li>Turn fol off on video pages, or stop caption translation, in the extension's settings.</li>
+<li>Uninstall fol from <code>chrome://extensions</code>. This deletes everything fol stored on your computer, including saved subtitles. Chrome may keep synced settings in your Google account until you remove them from <a href="https://chrome.google.com/sync">Chrome sync</a>.</li>
+</ul>
+
+<h2>6. Children</h2>
+<p>fol is not directed at children under 13 and does not knowingly collect information from anyone. It collects no personal information at all.</p>
+
+<h2>7. Chrome Web Store User Data Policy</h2>
+<p>fol's use of information complies with the <a href="https://developer.chrome.com/docs/webstore/program-policies/user-data-faq">Chrome Web Store User Data Policy</a>, including the Limited Use requirements. Data is used only to provide fol's single purpose, translating the audio and captions of videos you watch. It is not transferred to anyone except as described above, not used for advertising, and never read by people.</p>
+
+<h2>8. Changes to this policy</h2>
+<p>If fol starts handling data in a new way, this page will be updated before that version is released, and the effective date at the top will change. The full history of this page is public in the project's repository.</p>
+
+<h2>9. Contact</h2>
+<p>For questions about this policy, open an issue at <a href="https://github.com/eridtroqe/fol/issues">github.com/eridtroqe/fol/issues</a>.</p>
+
+<footer>fol is an independent project. It is not affiliated with or endorsed by Meta, Instagram, TikTok, Google or Hugging Face.</footer>
+</main>
+</body>
+</html>

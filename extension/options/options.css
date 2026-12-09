@@ -1,5 +1,5 @@
 body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #1c1e26; background: #f5f6fa; }
-main { max-width: 520px; margin: 48px auto; padding: 32px; background: #fff; border-radius: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+main { max-width: 640px; margin: 48px auto; padding: 32px; background: #fff; border-radius: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
 h1 { margin: 0 0 4px; font-size: 22px; }
 .lead { margin: 0 0 24px; color: #555; }
 .field { display: block; margin-bottom: 20px; }
@@ -8,3 +8,75 @@ select { width: 100%; padding: 8px; font: inherit; border: 1px solid #ccd; borde
 .check { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
 #status { min-height: 1.5em; color: #2b8a3e; font-size: 14px; }
 .hint { margin: -4px 0 16px; font-size: 13px; color: #555; }
+
+/* Theme picker */
+@font-face {
+  font-family: "fol Hyperlegible";
+  font-weight: 700;
+  src: url("../fonts/atkinson-hyperlegible-latin-700-normal.woff2") format("woff2");
+}
+fieldset.themes { border: 0; padding: 0; margin: 0 0 24px; }
+fieldset.themes legend { font-weight: 600; margin-bottom: 6px; padding: 0; }
+fieldset.themes .hint { margin: 0 0 12px; }
+.theme-list { display: grid; gap: 14px; }
+.theme-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-areas: "radio name" "radio detail" "preview preview";
+  column-gap: 10px;
+  padding: 12px 14px 14px;
+  border: 2px solid #d5d8e2;
+  border-radius: 14px;
+  cursor: pointer;
+  transition: border-color 120ms, box-shadow 120ms;
+}
+.theme-card:hover { border-color: #8a93b2; }
+.theme-card:has(input:checked) { border-color: #3b5bdb; box-shadow: 0 0 0 3px rgba(59, 91, 219, 0.25); }
+.theme-card:has(input:focus-visible) { outline: 3px solid #3b5bdb; outline-offset: 3px; }
+.theme-card input { grid-area: radio; width: 20px; height: 20px; margin: 2px 0 0; accent-color: #3b5bdb; }
+.theme-name { grid-area: name; font-weight: 700; font-size: 16px; }
+.theme-detail { grid-area: detail; font-size: 13px; color: #555; }
+/* A stand-in for a video frame: bright sky above, dark ground below, so the
+   preview shows how the box holds up on both. */
+.theme-preview {
+  grid-area: preview;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  height: 130px;
+  margin-top: 10px;
+  padding: 0 16px 16px;
+  border-radius: 10px;
+  background:
+    radial-gradient(circle at 78% 22%, #fff7d1 0 18px, transparent 19px),
+    linear-gradient(180deg, #8ec5ff 0%, #d9ecff 45%, #4d6b3c 46%, #1f2b18 100%);
+  overflow: hidden;
+}
+.theme-preview .fol-sub-text { font-size: calc(21px * var(--fol-sub-scale, 1)); max-width: 100%; white-space: normal; }
+.theme-preview { height: auto; min-height: 130px; box-sizing: border-box; padding-top: 56px; }
+
+/* Text size picker */
+.sizes { margin: 0 0 14px; }
+.sizes-label { display: block; font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+.size-list { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.size-option {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  position: relative;
+  min-height: 86px;
+  padding: 10px 8px;
+  border: 2px solid #d5d8e2;
+  border-radius: 12px;
+  cursor: pointer;
+  transition: border-color 120ms, box-shadow 120ms;
+}
+.size-option:hover { border-color: #8a93b2; }
+.size-option:has(input:checked) { border-color: #3b5bdb; box-shadow: 0 0 0 3px rgba(59, 91, 219, 0.25); background: #f3f5ff; }
+.size-option:has(input:focus-visible) { outline: 3px solid #3b5bdb; outline-offset: 3px; }
+.size-option input { position: absolute; opacity: 0; pointer-events: none; }
+.size-sample { font: 700 calc(22px * var(--fol-sub-scale, 1))/1 "fol Hyperlegible", Verdana, sans-serif; color: #1c1e26; }
+.size-name { font-size: 14px; font-weight: 600; }

@@ -358,6 +358,8 @@
   document.addEventListener("loadedmetadata", scheduleScan, true);
 
   function applySettings() {
+    document.documentElement.dataset.folTheme = settings.subtitleTheme || "gold";
+    document.documentElement.dataset.folSize = settings.subtitleSize || "large";
     for (const entry of tracked.values()) {
       entry.overlay.hidden = !settings.enabled;
       if (!settings.enabled) stopTranslation(entry);

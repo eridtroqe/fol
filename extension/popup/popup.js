@@ -18,6 +18,13 @@ sizeSelect.addEventListener("change", () => chrome.storage.sync.set({ subtitleSi
 
 document.getElementById("openOptions").addEventListener("click", () => chrome.runtime.openOptionsPage());
 
+const modelsEl = document.getElementById("models");
+const showModels = (status) => { modelsEl.textContent = folModelStatusText(status, false); modelsEl.hidden = !modelsEl.textContent; };
+chrome.storage.local.get("modelDownload").then((r) => showModels(r.modelDownload));
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.modelDownload) showModels(changes.modelDownload.newValue);
+});
+
 const PLATFORM_NAMES = { facebook: "Facebook", instagram: "Instagram", tiktok: "TikTok", youtube: "YouTube" };
 
 chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {

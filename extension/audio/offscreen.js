@@ -8,7 +8,10 @@
 //    the video can play while the rest is still being made. The audio file is
 //    downloaded; videos without one (YouTube, ...) are listened to by the tab
 //    instead (fast listening, audio/capture.js), one block at a time, whenever
-//    this page asks for more (FOL_VIDEO_NEED_AUDIO -> FOL_SCAN_AUDIO).
+//    this page asks for more (FOL_VIDEO_NEED_AUDIO -> FOL_SCAN_AUDIO). On
+//    YouTube that audio usually comes from what the player has downloaded; and
+//    a YouTube video with captions needs no audio at all: they're translated
+//    the same way, part by part (msg.captions).
 //  - FOL_ASR_RUN: live mode, one short chunk of captured audio at a time, for
 //    videos that can't be listened to in advance (live streams, protected video).
 //
@@ -20,7 +23,10 @@
 //      small offline OPUS-MT model for that direction (Italian <-> Albanian goes
 //      through English). M2M100, a larger model, is the fallback if one of
 //      those can't be loaded.
-// Models come from huggingface.co the first time and are cached by the browser.
+// Models come from huggingface.co and are cached by the browser. They are
+// downloaded right after fol is installed (and when the language or speech
+// model is changed), so that no video has to wait for a download: see
+// downloadModels() below.
 import { pipeline, env, Tensor } from "../vendor/transformers.min.js";
 import { cacheGet, cachePut, cachePrune } from "./cache.js";
 
@@ -103,32 +109,34 @@ function progressReporter(tabId, label) {
 }
 
 // ---- models (loaded once, reused)
+// The files each speech model needs depend on where it runs.
+function asrOptions(size, dev) {
+  if (size === "turbo") {
+    return dev === "webgpu"
+      ? { device: "webgpu", dtype: { encoder_model: "q4f16", decoder_model_merged: "q4f16" } }
+      : { device: "wasm", dtype: { encoder_model: "q4", decoder_model_merged: "q4" } };
+  }
+  return dev === "webgpu"
+    ? { device: "webgpu", dtype: { encoder_model: "fp32", decoder_model_merged: "q4" } }
+    : { device: "wasm", dtype: { encoder_model: "q8", decoder_model_merged: "q8" } };
+}
+const MT_OPTIONS = { device: "wasm", dtype: "q8" };
+
 const asrCache = new Map();
 function getAsr(size, tabId) {
   const id = SPEECH_MODELS[size] || SPEECH_MODELS.base;
   if (!asrCache.has(id)) {
     const p = (async () => {
       const dev = await pickDevice();
-      const large = size === "turbo";
-      const onProgress = progressReporter(tabId, large ? "large speech model" : "speech model");
-      const opts = large
-        ? dev === "webgpu"
-          ? { device: "webgpu", dtype: { encoder_model: "q4f16", decoder_model_merged: "q4f16" } }
-          : { device: "wasm", dtype: { encoder_model: "q4", decoder_model_merged: "q4" } }
-        : dev === "webgpu"
-          ? { device: "webgpu", dtype: { encoder_model: "fp32", decoder_model_merged: "q4" } }
-          : { device: "wasm", dtype: { encoder_model: "q8", decoder_model_merged: "q8" } };
+      const onProgress = progressReporter(tabId, size === "turbo" ? "large speech model" : "speech model");
+      await downloading.get(id); // being downloaded right now: wait, then load it from the cache
       try {
-        return (await pipeline("automatic-speech-recognition", id, { ...opts, revision: pinned(id), progress_callback: onProgress }));
+        return (await pipeline("automatic-speech-recognition", id, { ...asrOptions(size, dev), revision: pinned(id), progress_callback: onProgress }));
       } catch (e) {
         if (dev !== "webgpu") throw e;
         console.warn("fol: WebGPU failed, using WebAssembly", e);
         device = "wasm";
-        return (await pipeline("automatic-speech-recognition", id, {
-          revision: pinned(id),
-          device: "wasm", dtype: large ? { encoder_model: "q4", decoder_model_merged: "q4" } : { encoder_model: "q8", decoder_model_merged: "q8" },
-          progress_callback: onProgress
-        }));
+        return (await pipeline("automatic-speech-recognition", id, { ...asrOptions(size, "wasm"), revision: pinned(id), progress_callback: onProgress }));
       }
     })();
     p.catch(() => asrCache.delete(id));
@@ -142,14 +150,131 @@ function getAsr(size, tabId) {
 const mtCache = new Map();
 function getTranslator(model, tabId) {
   if (!mtCache.has(model)) {
-    const p = pipeline("translation", model, {
-      revision: pinned(model), device: "wasm", dtype: "q8", progress_callback: progressReporter(tabId, "offline translator")
-    });
+    const p = (async () => {
+      await downloading.get(model);
+      return pipeline("translation", model, { ...MT_OPTIONS, revision: pinned(model), progress_callback: progressReporter(tabId, "offline translator") });
+    })();
     p.catch(() => mtCache.delete(model));
     mtCache.set(model, p);
   }
   return mtCache.get(model);
 }
+
+// ---- downloading ahead
+// Everything a video into `targetLanguage` can need: the speech model(s) and an
+// offline translator from each other language, unless Chrome's own on-device
+// translator already has that pair. Each missing model is loaded once, which
+// downloads and caches its files exactly as they'll be used later, and then let
+// go of: models only stay in memory while videos are being translated.
+const downloading = new Map(); // model id -> promise, while it downloads
+let downloadRun = Promise.resolve();
+
+async function modelsNeeded(targetLanguage, speechModel) {
+  const dev = await pickDevice();
+  const sizes = !speechModel || speechModel === "auto" ? ["base", "turbo"] : [speechModel];
+  const out = sizes.map((size) => ({
+    id: SPEECH_MODELS[size] || SPEECH_MODELS.base, task: "automatic-speech-recognition", options: asrOptions(size, dev), size,
+    label: size === "turbo" ? "large speech model (for Albanian)" : "speech model"
+  }));
+  for (const src of DEFAULT_LANGUAGES) {
+    if (src === targetLanguage || (await chromeHasPair(src, targetLanguage))) continue;
+    for (const id of opusRoute(src, targetLanguage) || []) {
+      if (!out.some((m) => m.id === id)) out.push({ id, task: "translation", options: MT_OPTIONS, label: "offline translator" });
+    }
+  }
+  return out;
+}
+
+async function chromeHasPair(src, tgt) {
+  try {
+    return "Translator" in self && (await self.Translator.availability({ sourceLanguage: src, targetLanguage: tgt })) === "available";
+  } catch {
+    return false;
+  }
+}
+
+// Whether a model's files are in the browser's cache, as Transformers.js saves
+// them. (Its own ModelRegistry.is_pipeline_cached() looks for the wrong file
+// when the parts of a model have different precisions, as here, and would say
+// the large speech model is missing every time.)
+const DTYPE_SUFFIX = { fp32: "", fp16: "_fp16", q8: "_quantized", int8: "_int8", uint8: "_uint8", q4: "_q4", q4f16: "_q4f16" };
+async function isDownloaded(m) {
+  try {
+    const dtypes = typeof m.options.dtype === "string" ? { encoder_model: m.options.dtype, decoder_model_merged: m.options.dtype } : m.options.dtype;
+    const files = ["config.json", "tokenizer.json", ...Object.entries(dtypes).map(([part, q]) => `onnx/${part}${DTYPE_SUFFIX[q] ?? "_" + q}.onnx`)];
+    const cache = await caches.open("transformers-cache");
+    for (const f of files) if (!(await cache.match(`https://huggingface.co/${m.id}/resolve/${pinned(m.id)}/${f}`))) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Progress goes to chrome.storage.local "modelDownload" (written by the service
+// worker: this page can't use chrome.storage), where the settings page and the
+// popup read it: { state: "checking" | "downloading" | "ready" | "failed",
+// targetLanguage, speechModel, label, index, count (which model of how many),
+// pct (of that model), error }.
+function downloadModels(targetLanguage, speechModel) {
+  const run = downloadRun.then(async () => {
+    const status = { targetLanguage, speechModel: speechModel || "auto" };
+    const report = (fields) => chrome.runtime.sendMessage({ type: "FOL_MODELS_STATUS", status: { ...Object.assign(status, fields) } }).catch(() => {});
+    await report({ state: "checking" });
+    try {
+      const needed = await modelsNeeded(targetLanguage, speechModel);
+      const missing = [];
+      for (const m of needed) if (!(await isDownloaded(m))) missing.push(m);
+      let lastReport = 0;
+      const failed = [];
+      for (const [i, m] of missing.entries()) {
+        if (asrCache.has(m.id) || mtCache.has(m.id)) continue; // a video is loading it already
+        const files = new Map(); // file -> [loaded, total]
+        const at = { state: "downloading", label: m.label, index: i + 1, count: missing.length, pct: 0 };
+        await report(at);
+        const onProgress = (e) => {
+          if (e.status !== "progress" || !e.total) return;
+          files.set(e.file, [e.loaded, e.total]);
+          let loaded = 0, total = 0;
+          for (const [l, t] of files.values()) { loaded += l; total += t; }
+          if (total < 5e6 || Date.now() - lastReport < 500) return; // small config files come first
+          lastReport = Date.now();
+          report({ ...at, pct: Math.min(99, Math.floor((loaded / total) * 100)) });
+        };
+        const p = (async () => {
+          let model;
+          try {
+            model = await pipeline(m.task, m.id, { ...m.options, revision: pinned(m.id), progress_callback: onProgress });
+          } catch (e) {
+            // Like getAsr(): without a working GPU, the CPU versions are what will be used.
+            if (!m.size || m.options.device !== "webgpu") throw e;
+            device = "wasm";
+            model = await pipeline(m.task, m.id, { ...asrOptions(m.size, "wasm"), revision: pinned(m.id), progress_callback: onProgress });
+          }
+          await model.dispose();
+        })();
+        downloading.set(m.id, p.catch(() => {}));
+        try {
+          await p;
+        } catch (e) {
+          console.warn("fol: could not download " + m.id, e);
+          failed.push(m.label + ": " + ((e && e.message) || e));
+        } finally {
+          downloading.delete(m.id);
+        }
+      }
+      if (failed.length) throw new Error(failed.join("; "));
+      await report({ state: "ready", label: "", index: 0, count: 0, pct: 100 });
+    } catch (e) {
+      console.warn("fol: model download failed", e);
+      await report({ state: "failed", error: String((e && e.message) || e) });
+    }
+  });
+  downloadRun = run.catch(() => {});
+  return run;
+}
+
+// Nothing to do: the service worker may close this page to give back the memory.
+const isIdle = () => jobs.size === 0 && asrCache.size === 0 && mtCache.size === 0 && downloading.size === 0;
 
 // Which OPUS-MT models translate src -> tgt: direct, or through English.
 function opusRoute(src, tgt) {
@@ -433,8 +558,8 @@ function takeNext(todo, position) {
 const isSilent = (part) => rmsOf(part.audio) <= 0.004;
 
 async function processVideo(msg, job) {
-  const { tabId, jobId, key, url, targetLanguage: tgt, speechModel, languages, duration } = msg;
-  const tKey = key + "|" + (speechModel || "auto");
+  const { tabId, jobId, key, url, targetLanguage: tgt, speechModel, languages, duration, captions } = msg;
+  const tKey = key + "|" + (captions ? "captions:" + captions.language + ":" + captions.kind : speechModel || "auto");
   const trKey = tKey + "|" + tgt;
   const auto = !speechModel || speechModel === "auto";
   const allowed = languages && languages.length ? languages : DEFAULT_LANGUAGES;
@@ -442,7 +567,8 @@ async function processVideo(msg, job) {
   const progress = (stage, part) => {
     if (!part || (part.start <= job.position && part.end > job.position)) notify({ type: "FOL_VIDEO_PROGRESS", tabId, jobId, stage });
   };
-  const send = (parts, cached) => notify({ type: "FOL_VIDEO_PART", tabId, jobId, parts, cached });
+  // fromFile: all of the audio is at hand, so the rest comes as fast as this computer can make it.
+  const send = (parts, cached) => notify({ type: "FOL_VIDEO_PART", tabId, jobId, parts, cached, fromFile: !!(url || captions) });
   const done = (cached) => notify({ type: "FOL_VIDEO_DONE", tabId, jobId, cached });
 
   // 1. What is already translated into this language, from an earlier visit.
@@ -452,11 +578,15 @@ async function processVideo(msg, job) {
   if (!gapsIn(translated, duration).length) return done("translation");
 
   // 2. What is already transcribed (e.g. for another language): only translate.
-  const savedTranscript = await cacheGet("transcripts", tKey);
-  const transcript = { language: savedTranscript ? savedTranscript.language : null, parts: savedParts(savedTranscript, "segments", duration) };
+  //    Captions are as good as a transcript.
+  const savedTranscript = captions ? null : await cacheGet("transcripts", tKey);
+  const transcript = captions
+    ? { language: captions.language, parts: captionParts(captions.segments, duration) }
+    : { language: savedTranscript ? savedTranscript.language : null, parts: savedParts(savedTranscript, "segments", duration) };
   const missing = gapsIn(translated, duration);
   const todo = transcript.parts.filter((p) => missing.some(([a, b]) => p.start < b - 0.1 && p.end > a + 0.1));
-  const cached = gapsIn(transcript.parts, duration).length ? "" : "transcript";
+  const cached = captions ? "captions" : gapsIn(transcript.parts, duration).length ? "" : "transcript";
+  if (captions) preloadTranslators(captions.language, tgt, tabId);
 
   // 3. The rest needs the video's audio.
   let asr = null, speechFound = transcript.parts.some((p) => p.segments.length);
@@ -502,6 +632,7 @@ async function processVideo(msg, job) {
       job.check();
       texts.push(await translateText(s.text, src, tgt, tabId));
     }
+    if (msg.testPartDelayMs) await new Promise((r) => setTimeout(r, msg.testPartDelayMs));
     const part = { start, end, cues: toCues(segments, texts) };
     translated.push(part);
     send([part], cached);
@@ -531,6 +662,23 @@ async function processVideo(msg, job) {
   done(cached);
 }
 
+// Captions ({ start, end, text }) in parts of about 20 s that cover the whole
+// video, like a transcript made here.
+function captionParts(segments, duration) {
+  const parts = [];
+  let start = 0, list = [];
+  for (const s of [...segments].sort((a, b) => a.start - b.start)) {
+    if (list.length && s.start - start >= 20) {
+      parts.push({ start, end: s.start, segments: list });
+      start = s.start;
+      list = [];
+    }
+    list.push(s);
+  }
+  parts.push({ start, end: Math.max(duration, start), segments: list });
+  return parts;
+}
+
 // Saved work as parts. Entries saved by earlier versions hold the whole video.
 function savedParts(saved, field, duration) {
   if (!saved) return [];
@@ -546,6 +694,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       () => sendResponse({ ok: true, device }),
       (e) => sendResponse({ ok: false, error: String(e && e.message || e) })
     );
+    return true;
+  }
+  if (msg.type === "FOL_MODELS_DOWNLOAD") {
+    downloadModels(msg.targetLanguage, msg.speechModel).then(() => sendResponse({ ok: true, idle: isIdle() }));
     return true;
   }
   if (msg.type === "FOL_VIDEO_PROCESS") {

@@ -80,3 +80,9 @@ fieldset.themes .hint { margin: 0 0 12px; }
 .size-option input { position: absolute; opacity: 0; pointer-events: none; }
 .size-sample { font: 700 calc(22px * var(--fol-sub-scale, 1))/1 "fol Hyperlegible", Verdana, sans-serif; color: #1c1e26; }
 .size-name { font-size: 14px; font-weight: 600; }
+
+.models { margin: 0 0 18px; padding: 10px 12px; border-radius: 8px; background: #eef2ff; color: #1c2a5a; font-weight: 600; }
+.models:empty { display: none; }
+.models[data-state="ready"] { background: #ebfbee; color: #1b4d2b; }
+.models[data-state="failed"] { background: #fff0f0; color: #7a1c1c; }
+.retry { margin: -8px 0 18px; font: inherit; padding: 6px 10px; border-radius: 6px; border: 1px solid #ccd; background: #fff; cursor: pointer; }

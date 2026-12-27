@@ -14,13 +14,15 @@
 // One more run checks live translation, for a video with no fixed length.
 // Long videos (the clip repeated) check the translation in parts: the video starts
 // while later parts are still being made, waits if the viewer gets ahead, and is
-// listened to about a minute at a time when there's no audio file.
+// listened to about a minute at a time when there's no audio file. A video
+// watched faster than this computer translates waits once, long enough to play
+// to the end without stopping again. And the models are downloaded ahead.
 //
 // Needs ffmpeg, openssl and Playwright's Chromium. The first run downloads the
 // models (Whisper base ~210 MB, large-v3-turbo ~570 MB for Albanian speech,
 // offline translators ~140 MB per direction) into a reused profile in the temp folder.
 // Run: node extension/audio/test/run.mjs [spoken] [targets] [sections]   e.g.  it,sq en
-// Sections: short, reload, nosource, live, longfile, longlisten (default: all).
+// Sections: download, short, reload, nosource, live, longfile, longlisten, fast, slow (default: all).
 // To run sections side by side, give each its own copy of the profile folder
 // (with the downloaded models) in FOL_TEST_PROFILE.
 import { createRequire } from "node:module";
@@ -45,7 +47,7 @@ const LANGS = ["en", "it", "sq"];
 const spoken = (process.argv[2] || LANGS.join(",")).split(",");
 const targets = (process.argv[3] || LANGS.join(",")).split(",");
 
-const sections = (process.argv[4] || "short,reload,nosource,live,longfile,longlisten").split(",");
+const sections = (process.argv[4] || "download,short,reload,nosource,live,longfile,longlisten,fast,slow").split(",");
 const REPEATS = 14; // how often the clip is repeated in the long videos
 
 // Words that should show up when the clip's meaning is rendered in each language.
@@ -67,13 +69,13 @@ for (const lang of spoken) {
   media[lang] = { audio, video, duration };
 }
 
-if (sections.some((s) => s.startsWith("long"))) {
+if (sections.some((s) => s.startsWith("long") || s === "fast" || s === "slow")) {
   const lang = spoken[0], audio = path.join(work, "long.ogg"), video = path.join(work, "long.webm");
   execFileSync("ffmpeg", ["-loglevel", "error", "-stream_loop", String(REPEATS - 1), "-i", path.join(here, "fixtures", lang + ".ogg"), "-c:a", "libopus", audio]);
   execFileSync("ffmpeg", ["-loglevel", "error", "-i", audio, "-f", "lavfi", "-i", "testsrc=size=360x640:rate=5",
     "-map", "1:v", "-map", "0:a", "-shortest", "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-g", "10", "-b:v", "150k", "-c:a", "copy", video]);
   const duration = Number(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", video]).toString());
-  media.long = { audio, video, duration };
+  media.long = media.fast = { audio, video, duration };
 }
 
 const cors = { "access-control-allow-origin": "*", "cross-origin-resource-policy": "cross-origin" };
@@ -100,7 +102,7 @@ await new Promise((r) => cdn.listen(0, "127.0.0.1", r));
 const cdnPort = cdn.address().port;
 const filesUrl = `https://media.fol-test.example:${cdnPort}`;
 
-const VIDEO_IDS = { en: 9100000000001, it: 9100000000002, sq: 9100000000003, long: 9100000000004 };
+const VIDEO_IDS = { en: 9100000000001, it: 9100000000002, sq: 9100000000003, long: 9100000000004, fast: 9100000000005 };
 const efg = (lang) => Buffer.from(JSON.stringify({ vencode_tag: "dash_ln_heaac_vbr3_audio", video_id: VIDEO_IDS[lang], duration_s: Math.round(media[lang].duration) })).toString("base64");
 
 function page(kind, lang) {
@@ -348,7 +350,78 @@ async function longVideo(kind, target) {
   await p.close();
 }
 
+// Models are downloaded ahead: remove one translator from the browser's cache,
+// change the language, and it is downloaded again without any video.
+async function downloadAhead() {
+  const status = () => sw.evaluate(() => chrome.storage.local.get("modelDownload").then((r) => r.modelDownload || {}));
+  const waitState = async (want, ms) => {
+    const seen = new Set();
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise((r) => setTimeout(r, 300))) {
+      const s = await status();
+      seen.add(s.state);
+      if (want(s)) return { ...s, seen: [...seen] };
+    }
+    return { ...(await status()), seen: [...seen], timeout: true };
+  };
+  await sw.evaluate(() => chrome.storage.sync.set({ targetLanguage: "en", speechModel: "auto" }));
+  let s = await waitState((x) => x.state === "ready" && x.targetLanguage === "en", 600000);
+  check(s.state === "ready", `[download] the models for English are on this computer (${s.seen.join(" → ")})`);
+  const cached = (part) => sw.evaluate(async (part) => {
+    let n = 0;
+    for (const name of await caches.keys()) for (const r of await (await caches.open(name)).keys()) if (r.url.includes(part)) n++;
+    return n;
+  }, part);
+  const drop = (part) => sw.evaluate(async (part) => {
+    for (const name of await caches.keys()) { const c = await caches.open(name); for (const r of await c.keys()) if (r.url.includes(part)) await c.delete(r); }
+  }, part);
+  // English needs the Italian→English translator, not English→Italian.
+  await drop("opus-mt-en-it");
+  check((await cached("opus-mt-it-en")) > 0 && (await cached("opus-mt-en-it")) === 0, "[download] English has what it needs, and not the English→Italian translator");
+  const t0 = Date.now();
+  await sw.evaluate(() => chrome.storage.sync.set({ targetLanguage: "it" }));
+  s = await waitState((x) => x.state === "ready" && x.targetLanguage === "it", 300000);
+  check(s.state === "ready" && s.seen.includes("downloading") && (await cached("opus-mt-en-it")) > 0,
+    `[download] choosing Italian downloads it again, with no video open (${((Date.now() - t0) / 1000).toFixed(1)}s, ${s.seen.join(" → ")})`);
+  // Asking again (e.g. at the next browser start) finds everything there.
+  await sw.evaluate(() => chrome.storage.local.remove("modelDownload"));
+  await sw.evaluate(() => { downloadModels(); }); // what the worker does at each browser start
+  s = await waitState((x) => x.state === "ready", 120000);
+  check(s.state === "ready" && !s.seen.includes("downloading"), `[download] asking again downloads nothing (${s.seen.join(" → ")})`);
+  await new Promise((r) => setTimeout(r, 1000));
+  const open = await sw.evaluate(() => chrome.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"] }).then((c) => c.length));
+  check(open === 0, "[download] the speech engine is closed again afterwards (no models kept in memory)");
+}
+
+// Watched at 8×: after one wait to measure how fast this computer translates,
+// the video waits long enough to play to the end without stopping. "slow" uses
+// a slower computer: the engine takes 4 s more per part (about 23 s of video),
+// so it makes about 4 s of video per second, slower than 8×.
+async function fasterThanTranslation(rate, partDelayMs = 0) {
+  const label = `${partDelayMs ? "slow" : "fast"} ${spoken[0]}→${targets[0]}`;
+  await sw.evaluate((ms) => chrome.storage.local.set({ testPartDelayMs: ms }), partDelayMs);
+  await sw.evaluate((t) => chrome.storage.sync.set({ targetLanguage: t, speechModel: "auto" }), targets[0]);
+  const p = await openPage("dash", "fast"); // the long video under another id: nothing saved for it yet
+  await p.evaluate((rate) => { document.getElementById("v").playbackRate = rate; }, rate);
+  await p.click(".fol-button");
+  let s = await waitReady(p, label, 300000);
+  check(s.mode === "ready", `[${label}] starts after ${s.secs.toFixed(1)}s`);
+  const waits = [];
+  let waiting = false;
+  for (let i = 0; i < 3000; i++) {
+    s = await state(p);
+    if (s.mode === "preparing" && !waiting) { waits.push(s.t.toFixed(0) + "s (speed " + (await p.evaluate(() => document.querySelector(".fol-overlay").dataset.folSpeed)) + ")"); waiting = true; }
+    if (s.mode === "ready") waiting = false;
+    if (s.ended) break;
+    await p.waitForTimeout(100);
+  }
+  const speed = await p.evaluate(() => document.querySelector(".fol-overlay").dataset.folSpeed);
+  check(s.ended && waits.length <= 1, `[${label}] plays to the end at ${rate}×, stopping at most once (stopped at: ${waits.join(", ") || "never"}; measured ${speed} s of video per s; at the end: ${JSON.stringify({ t: s.t, mode: s.mode, paused: s.paused, ended: s.ended, complete: s.complete, text: s.text.slice(0, 60) })})`);
+  await sw.evaluate(() => chrome.storage.local.remove("testPartDelayMs"));
+  await p.close();
+}
+
 try {
+  if (sections.includes("download")) await downloadAhead();
   if (sections.includes("short")) for (const source of spoken) {
     for (const target of targets) {
       const { secondAt } = await runFor(source === spoken[0] && target === targets[0] ? "file" : "dash", source, target);
@@ -401,6 +474,8 @@ try {
 
   if (sections.includes("longfile")) await longVideo("dash", targets[0]);
   if (sections.includes("longlisten")) await longVideo("nosource", targets[0]);
+  if (sections.includes("fast")) await fasterThanTranslation(8);
+  if (sections.includes("slow")) await fasterThanTranslation(8, 4000);
 } catch (e) {
   console.error(e);
   failures++;

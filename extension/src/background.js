@@ -40,18 +40,53 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   if (Object.keys(missing).length) await chrome.storage.sync.set(missing);
 
   if (details.reason === "install") chrome.runtime.openOptionsPage();
+  downloadModels();
 });
+
+// ---- models downloaded ahead
+// Right after installing (and at each browser start, in case that was cut
+// short), and whenever the language or speech model changes, the speech
+// engine downloads the models videos will need. Videos then never wait for a
+// download. Progress is in chrome.storage.local "modelDownload".
+chrome.runtime.onStartup.addListener(() => downloadModels());
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "sync" && (changes.targetLanguage || changes.speechModel)) downloadModels();
+});
+
+let downloadsRunning = 0;
+let openedForDownloads = false; // the engine page was opened only to download
+async function downloadModels() {
+  downloadsRunning++;
+  let r = null;
+  try {
+    if (!(await engineIsOpen())) openedForDownloads = true;
+    r = await withEngine((settings) =>
+      chrome.runtime.sendMessage({ target: "offscreen", type: "FOL_MODELS_DOWNLOAD", targetLanguage: settings.targetLanguage, speechModel: settings.speechModel })
+    );
+  } finally {
+    // Once the last check is done, close the engine page again if nothing else
+    // uses it: that also gives back the memory used while downloading.
+    if (--downloadsRunning === 0 && openedForDownloads) {
+      openedForDownloads = false;
+      if (r && r.idle) chrome.offscreen.closeDocument().catch(() => {});
+    }
+  }
+}
 
 // ---- on-device speech engine (audio/offscreen.html runs Whisper)
 const OFFSCREEN_URL = "audio/offscreen.html";
 let creatingOffscreen = null;
 
-async function ensureOffscreen() {
+async function engineIsOpen() {
   const existing = await chrome.runtime.getContexts({
     contextTypes: ["OFFSCREEN_DOCUMENT"],
     documentUrls: [chrome.runtime.getURL(OFFSCREEN_URL)]
   });
-  if (existing.length) return;
+  return existing.length > 0;
+}
+
+async function ensureOffscreen() {
+  if (await engineIsOpen()) return;
   creatingOffscreen ??= chrome.offscreen
     .createDocument({
       url: OFFSCREEN_URL,
@@ -162,6 +197,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       updateBadge(tabId, message.videoCount);
       return;
     }
+    case "FOL_MODELS_STATUS": {
+      chrome.storage.local.set({ modelDownload: message.status });
+      return;
+    }
+    case "FOL_MODELS_DOWNLOAD": {
+      downloadModels();
+      return;
+    }
     case "FOL_GET_TAB_STATE": {
       const key = tabKey(message.tabId);
       chrome.storage.session.get(key).then((r) => sendResponse(r[key] || null));
@@ -201,7 +244,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       // FOL_VIDEO_* messages forwarded to the tab.
       const tabId = sender.tab && sender.tab.id;
       const jobId = message.jobId;
-      findAudioSource(tabId, message).then((source) => {
+      Promise.all([findAudioSource(tabId, message), chrome.storage.local.get("testPartDelayMs")]).then(([source, test]) => {
         // No audio file: the tab will listen to the video itself (fast listening).
         if (!source) source = { url: null, key: platform(message) + ":" + (message.pageVideoId || message.pageKey) };
         withEngine(async (settings) =>
@@ -214,9 +257,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           url: source.url,
           duration: message.duration,
           position: message.position,
+          // YouTube captions, when the video has some: no audio is needed then.
+          captions: message.captions || null,
           languages: FOL_LANGUAGES.map((l) => l.code),
           targetLanguage: settings.targetLanguage,
-          speechModel: settings.speechModel
+          speechModel: settings.speechModel,
+          // Only set by audio/test/run.mjs, to act like a slower computer.
+          testPartDelayMs: test.testPartDelayMs || 0
         })
         ).then((r) => sendResponse(r && r.ok ? { ok: true } : r));
       });

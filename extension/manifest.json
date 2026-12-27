@@ -31,9 +31,11 @@
       ],
       "js": [
         "src/languages.js",
+        "src/models.js",
         "captions/sites.js",
         "captions/content.js",
         "audio/capture.js",
+        "audio/youtube-tap.js",
         "src/content.js"
       ],
       "css": [
@@ -42,6 +44,13 @@
         "src/themes.css"
       ],
       "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": ["https://www.youtube.com/*", "https://m.youtube.com/*"],
+      "js": ["audio/youtube-page.js"],
+      "world": "MAIN",
+      "run_at": "document_start",
       "all_frames": false
     }
   ],

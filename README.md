@@ -12,13 +12,26 @@ the user's native language.
   The video pauses while fol translates the next part of it (18 to 28 seconds
   of speech at a time), then continues from where it was with timed subtitles
   while fol translates the rest. It only waits again if you get ahead of the
-  translation, for example by seeking; fol then does that part first. Every
+  translation, for example by seeking; fol then does that part first. On a
+  computer that translates slower than the video plays, fol measures how fast it
+  goes and waits once at the start for enough to play to the end without
+  stopping again, instead of stopping every few seconds. Every
   finished part is saved on your computer (for the last 300 videos), so nothing
   is translated twice: rewinding, pressing the button again or reopening the
   video later shows it at once, even if you stopped halfway.
   - fol needs the video's sound first. On Facebook it downloads the audio
-    track the player streams. Where there's no audio file to download (YouTube,
-    and other sites when it isn't found), fol **listens to the video itself**:
+    track the player streams.
+  - On YouTube, a video with captions in English, Italian or Albanian (made by
+    hand, or YouTube's automatic ones) needs no sound at all: fol has the
+    player fetch the whole caption track and translates that, which takes a
+    few seconds for the whole video. Hand-made captions in your language come
+    first, then those in the language spoken. Without captions, fol keeps a
+    copy of the audio YouTube's player has already downloaded, a little ahead
+    of you (`audio/youtube-page.js`), and translates it while the video plays,
+    so the video doesn't stop; it only waits a few seconds when you jump past
+    what YouTube has downloaded.
+  - Where neither works (and on other sites when no audio file is found),
+    fol **listens to the video itself**:
     it plays it muted at 4× behind a curtain and records the sound, then puts
     the video back where you were. You can't watch meanwhile, so fol listens to
     about a minute at a time (about 16 seconds of waiting, plus a few to
@@ -35,9 +48,11 @@ the user's native language.
     larger model, is only a fallback if one of those can't be loaded.
   - Live streams (no fixed length) are translated as they play instead (live
     mode), a few seconds behind. On YouTube, fol waits for ads to finish first.
-  - Audio never leaves your computer. Models download from huggingface.co the
-    first time (Whisper base about 210 MB, the Albanian speech model about
-    570 MB, each translation direction about 140 MB) and are cached after that.
+  - Audio never leaves your computer. Models download from huggingface.co right
+    after fol is installed (Whisper base about 210 MB, the Albanian speech model
+    about 570 MB, each translation direction about 140 MB), and again only for
+    what a new language or speech model needs, so videos never wait for a
+    download. The settings page and the popup show the download's progress.
     A long video with an audio file starts about as soon as a short one.
 - **Caption translation.** When a video already shows captions, they are
   translated automatically (see `extension/captions/README.md`).
@@ -62,7 +77,8 @@ the user's native language.
    **Load unpacked** and choose the `extension/` folder.
 3. Open a video on Facebook, Instagram, TikTok or YouTube and press **Translate → XX**.
    The video waits while its first part is translated (progress is shown on the
-   video; the first time this includes the model download), then plays.
+   video), then plays. If you're quicker than the model download that starts
+   when fol is installed, the video shows that download's progress first.
 
 ## Tests
 
@@ -78,7 +94,9 @@ video waits for the translation, resumes where it was, reuses the subtitles
 when rewinding and uses the saved translation the second time and after a
 reload; that fol can listen to a video with no audio file, muted at 4×, with
 subtitles timed like with the file; that a long video starts before all of it
-is translated, waits when you get ahead and keeps what was done; and live mode
+is translated, waits when you get ahead and keeps what was done; that a video
+watched faster than it can be translated stops at most once; that models are
+downloaded ahead, with no video open; and live mode
 for a video with no fixed length. Needs ffmpeg and openssl).
 The audio test downloads the models the first time. To run part of it:
 `node extension/audio/test/run.mjs sq en,it` (spoken languages, then targets), or
@@ -96,8 +114,11 @@ extension/
   fonts/               Atkinson Hyperlegible Bold (SIL Open Font License, OFL.txt)
   src/languages.js     language list and default settings (shared)
   audio/capture.js     reads a video's audio: fast listening (muted, 4×) and live mode
+  audio/youtube-page.js  runs inside YouTube's page: keeps the audio its player downloaded, fetches captions
+  audio/youtube-tap.js   asks youtube-page.js for those, decodes the audio for the speech engine
   audio/offscreen.*    hidden page that runs Whisper and the offline translators
   audio/cache.js       saved transcripts and translations (IndexedDB)
+  src/models.js        words for the model download's progress (settings, popup, videos)
   captions/            translation of captions the site already shows
   vendor/              model runtime copied by `npm install` (not in git)
   options/             settings page

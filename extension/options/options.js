@@ -82,3 +82,17 @@ for (const key of KEYS) {
 }
 
 load();
+
+// Download of the speech and translation models (audio/offscreen.js).
+const modelsEl = document.getElementById("models");
+const retryEl = document.getElementById("retryModels");
+function showModels(status) {
+  modelsEl.textContent = folModelStatusText(status, true);
+  modelsEl.dataset.state = (status && status.state) || "";
+  retryEl.hidden = !status || status.state !== "failed";
+}
+chrome.storage.local.get("modelDownload").then((r) => showModels(r.modelDownload));
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.modelDownload) showModels(changes.modelDownload.newValue);
+});
+retryEl.addEventListener("click", () => chrome.runtime.sendMessage({ type: "FOL_MODELS_DOWNLOAD" }));

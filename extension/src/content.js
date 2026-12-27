@@ -88,20 +88,28 @@
   // by seeking. Parts are saved per video and language, so rewinding, replaying
   // or coming back later reuses them.
   // The audio comes from the video's audio file when fol can find it (Facebook).
-  // Otherwise (YouTube, ...) fol listens to the video itself: it plays it muted
-  // at 4× behind a curtain and records the sound (audio/capture.js). The video
-  // can't be watched meanwhile, so fol listens to about a minute at a time, each
-  // time the viewer reaches the end of what is translated. Only when that's
-  // impossible (live streams, protected video) does fol fall back to live mode,
-  // translating as the video plays.
+  // On YouTube, a video with captions (in a language fol knows) needs no audio:
+  // the captions are translated, which is quick. Without them, fol takes the
+  // audio YouTube's player has already downloaded, a little ahead of the viewer
+  // (audio/youtube-tap.js), while the video plays. Where none of that works,
+  // fol listens to the video itself: it plays it muted at 4× behind a curtain
+  // and records the sound (audio/capture.js). The video can't be watched
+  // meanwhile, so fol listens to about a minute at a time, each time the viewer
+  // reaches the end of what is translated. Only when that's impossible (live
+  // streams, protected video) does fol fall back to live mode, translating as
+  // the video plays.
   //
   // entry.mode: "idle" | "preparing" (the video waits) | "ready" (timed
   // subtitles; later parts may still be in the making) | "live"
-  const LEAD_SECONDS = 5; // translated ahead of the viewer before the video (re)starts
+  const LEAD_SECONDS = 5; // translated ahead of the viewer before the video (re)starts...
+  const MEASURE_SECONDS = 15; // ...or, once a part more was made, enough that it won't stop again
   const LISTEN_SECONDS = 60; // listen to this much at a time (about 16 s of waiting)...
   const LISTEN_EXTRA = 20; // ...or up to this much more if that finishes the video
   const SETTLE_MS = 700; // don't start listening while the viewer is still seeking
   const GAP_TOLERANCE = 0.5; // same as in audio/offscreen.js
+  const TAP_MIN_SECONDS = 12; // YouTube: wait until the player has downloaded this much more...
+  const TAP_MAX_SECONDS = 120; // ...and hand over at most this much at a time
+  const TAP_WAIT_MS = 5000; // a waiting viewer: if it hasn't by then, listen behind the curtain
 
   function buttonLabel(entry) {
     if (entry && entry.mode === "preparing") return "✕ Cancel";
@@ -196,6 +204,8 @@
     entry.cues = [];
     entry.complete = false;
     entry.canListen = false;
+    entry.speed = null; // seconds of video translated per second, once known
+    entry.made = null;
     entry.cuesLanguage = settings.targetLanguage;
     setMode(entry, "preparing");
     if (adShowing(entry)) {
@@ -206,6 +216,12 @@
     }
     hold(entry);
     show(entry, "fol: preparing the translation…", "status");
+    entry.captions = null;
+    if (platform === "youtube" && Number.isFinite(v.duration) && typeof FolYouTube === "object") {
+      entry.captions = await FolYouTube.captions(v, settings.targetLanguage, FOL_LANGUAGES.map((l) => l.code)).catch(() => null);
+      if (entry.mode !== "preparing") return;
+      entry.overlay.dataset.folCaptions = entry.captions ? entry.captions.language + ":" + entry.captions.kind : "";
+    }
     if (!Number.isFinite(v.duration)) {
       // A live stream: there are no later parts to translate ahead.
       release(entry);
@@ -225,6 +241,8 @@
     // Made here, so that no early message from the engine is missed.
     const jobId = (entry.jobId = Date.now() * 1000 + Math.floor(Math.random() * 1000));
     entry.canListen = false;
+    entry.tapFailed = false; // the player's audio couldn't be used: listen instead
+    entry.tapMissSince = 0;
     delete entry.overlay.dataset.folComplete;
     const r = await chrome.runtime
       .sendMessage({
@@ -236,7 +254,8 @@
         // Names the video when the URL doesn't (e.g. a feed): page + length.
         pageKey: location.host + location.pathname + location.search + "#" + Math.round(v.duration),
         duration: v.duration,
-        position: position(entry)
+        position: position(entry),
+        captions: entry.captions || null
       })
       .catch((e) => ({ ok: false, error: e.message }));
     if (entry.jobId !== jobId) return void cancelJob(jobId); // stopped meanwhile
@@ -284,10 +303,39 @@
     return t;
   }
 
+  // How much has to be translated ahead of the viewer before the video plays.
+  // When this computer translates slower than the video plays, a few seconds
+  // ahead would run out and the video would stop again and again; so it waits
+  // once for as much as it needs to play to the end without stopping.
+  const relativeSpeed = (entry) => entry.speed / Math.max(1, entry.video.playbackRate);
+  const tooSlow = (entry) => entry.speed != null && relativeSpeed(entry) < 1;
+
+  function leadNeeded(entry) {
+    const left = entry.video.duration - entry.resumeAt - GAP_TOLERANCE;
+    let need = Math.min(LEAD_SECONDS, left);
+    if (tooSlow(entry)) need = Math.max(need, left * (1 - relativeSpeed(entry)) * 1.1);
+    return Math.min(need, left);
+  }
+
   function enoughToPlay(entry) {
     if (entry.complete) return true;
-    const t = entry.resumeAt, left = entry.video.duration - t - GAP_TOLERANCE;
-    return translatedUntil(entry, t) - t >= Math.min(LEAD_SECONDS, left);
+    const t = entry.resumeAt;
+    return translatedUntil(entry, t) - t >= leadNeeded(entry);
+  }
+
+  // Measures how fast new parts come (only when the whole audio is at hand:
+  // parts heard by listening come as fast as fol can listen).
+  function measureSpeed(entry, msg) {
+    if (!msg.fromFile || msg.cached === "translation") return;
+    const now = performance.now();
+    if (!entry.made) { entry.made = [[now, 0]]; return; } // the first part also waited for the models
+    entry.made.push([now, msg.parts.reduce((sum, p) => sum + p.end - p.start, 0)]);
+    // The recent parts only: how fast it goes can change (other work on this computer).
+    while (entry.made.length > 2 && entry.made.slice(2).reduce((sum, [, s]) => sum + s, 0) >= MEASURE_SECONDS) entry.made.shift();
+    const seconds = entry.made.slice(1).reduce((sum, [, s]) => sum + s, 0);
+    if (seconds < MEASURE_SECONDS) return;
+    entry.speed = seconds / ((now - entry.made[0][0]) / 1000);
+    entry.overlay.dataset.folSpeed = entry.speed.toFixed(2);
   }
 
   // Runs all the time while a video is being translated: shows the subtitle for
@@ -300,9 +348,14 @@
       const t = v.currentTime;
       if (!entry.complete && translatedUntil(entry, t) - t < 0.3 * Math.max(1, v.playbackRate) && v.duration - t > GAP_TOLERANCE) waitForMore(entry);
       else renderCue(entry);
-    } else if (entry.mode === "preparing" && !entry.listening) {
+      if (entry.canListen && canTap(entry)) hearFromPlayer(entry);
+    } else if (entry.mode === "preparing" && !entry.listening && !entry.tapping) {
       if (enoughToPlay(entry)) resume(entry);
-      else if (entry.canListen && performance.now() - (entry.movedAt || 0) > SETTLE_MS) listen(entry);
+      else if (entry.canListen && performance.now() - (entry.movedAt || 0) > SETTLE_MS) {
+        const now = performance.now();
+        if (canTap(entry) && now - (entry.tapMissSince ||= now) < TAP_WAIT_MS) hearFromPlayer(entry);
+        else listen(entry);
+      }
     }
   }
 
@@ -334,6 +387,7 @@
     const v = entry.video;
     entry.wasPlaying = entry.playWhenReady = !v.paused;
     entry.resumeAt = v.currentTime;
+    entry.tapMissSince = 0;
     setMode(entry, "preparing");
     hold(entry);
     show(entry, "fol: translating the next part…", "status");
@@ -364,13 +418,55 @@
   // The next block to listen to: the untranslated stretch the viewer is in, if
   // it's short enough, or else the first minute of it from where they are.
   function blockToHear(entry) {
-    const t = translatedUntil(entry, entry.resumeAt);
+    const t = translatedUntil(entry, position(entry));
     const gapStart = Math.max(0, ...entry.parts.map((p) => p.end).filter((e) => e <= t));
     const gapEnd = Math.min(entry.video.duration, ...entry.parts.map((p) => p.start).filter((s) => s > t));
     const max = LISTEN_SECONDS + LISTEN_EXTRA;
     const from = gapEnd - gapStart <= max || t - gapStart < 10 ? gapStart : t - 1;
     const last = gapEnd - from <= max;
-    return { from, to: last ? gapEnd : from + LISTEN_SECONDS, last };
+    return { from, to: last ? gapEnd : from + LISTEN_SECONDS, last, gapEnd };
+  }
+
+  // YouTube: send the engine the audio the player has already downloaded from
+  // where the translation ends, without touching the video. Tried about once a
+  // second while the engine waits for audio; the player downloads more as the
+  // video plays.
+  const canTap = (entry) => platform === "youtube" && typeof FolYouTube === "object" && !entry.tapFailed && !entry.tapping &&
+    performance.now() - (entry.tapAt || 0) > 1000;
+
+  async function hearFromPlayer(entry) {
+    const jobId = entry.jobId;
+    const block = blockToHear(entry);
+    entry.tapping = true;
+    entry.tapAt = performance.now();
+    try {
+      const heard = await FolYouTube.audio(entry.video, block.from, Math.min(block.gapEnd, block.from + TAP_MAX_SECONDS), TAP_MIN_SECONDS);
+      if (!heard || entry.jobId !== jobId || !entry.canListen) return;
+      const last = heard.to >= block.gapEnd - 1; // all of it (the audio may end a little before the video)
+      if (!last && heard.to - block.from < TAP_MIN_SECONDS) return;
+      entry.canListen = false; // until the engine asks again
+      entry.tapMissSince = 0;
+      const r = await chrome.runtime
+        .sendMessage({
+          target: "offscreen", type: "FOL_SCAN_AUDIO", jobId, from: block.from, to: last ? block.gapEnd : heard.to, last,
+          pcm: FolFastListen.toBase64Pcm16(heard.audio)
+        })
+        .catch((e) => ({ ok: false, error: e.message }));
+      if (r && r.ok) {
+        entry.overlay.dataset.folTapped = String(+(entry.overlay.dataset.folTapped || 0) + 1);
+        return;
+      }
+      // Hand it over the usual way (which knows what to do if the engine is gone).
+      if (entry.jobId === jobId) {
+        entry.tapFailed = true;
+        entry.canListen = true;
+      }
+    } catch (e) {
+      console.warn("fol: couldn't use the player's audio", e);
+      entry.tapFailed = true;
+    } finally {
+      entry.tapping = false;
+    }
   }
 
   // No audio file: listen to the next block of the video (muted, 4×, behind a
@@ -458,6 +554,11 @@
     entry.overlay.dataset.folCached = msg.cached || "";
     entry.parts = [...entry.parts.filter((p) => !msg.parts.some((q) => q.start === p.start)), ...msg.parts].sort((a, b) => a.start - b.start);
     entry.cues = entry.parts.flatMap((p) => p.cues);
+    measureSpeed(entry, msg);
+    if (entry.mode === "preparing" && !entry.listening && tooSlow(entry) && !enoughToPlay(entry)) {
+      const ahead = translatedUntil(entry, entry.resumeAt) - entry.resumeAt;
+      show(entry, `fol: translating ahead, so the video won't have to stop again… ${Math.floor((100 * ahead) / leadNeeded(entry))}%`, "status");
+    }
     tick(entry);
   }
 
@@ -535,7 +636,7 @@
       if (entry) { entry.canListen = true; tick(entry); }
     } else if (msg.type === "FOL_VIDEO_PROGRESS") {
       const entry = entryForJob(msg.jobId);
-      if (entry && entry.mode === "preparing" && !entry.listening) show(entry, `fol: ${msg.stage}…`, "status");
+      if (entry && entry.mode === "preparing" && !entry.listening && !tooSlow(entry)) show(entry, `fol: ${msg.stage}…`, "status");
     } else if (msg.type === "FOL_VIDEO_PART") {
       const entry = entryForJob(msg.jobId);
       if (entry) onVideoPart(entry, msg);
@@ -638,6 +739,15 @@
   });
 
   chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.modelDownload) {
+      // Models still downloading (just installed): say so on videos waiting for them.
+      const status = changes.modelDownload.newValue;
+      if (!status || status.state !== "downloading") return;
+      for (const entry of tracked.values()) {
+        if (entry.mode === "preparing" && !entry.listening) show(entry, "fol: " + folModelStatusText(status, false), "status");
+      }
+      return;
+    }
     if (area !== "sync") return;
     for (const [key, { newValue }] of Object.entries(changes)) settings[key] = newValue;
     applySettings();

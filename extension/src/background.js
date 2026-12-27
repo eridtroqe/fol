@@ -142,10 +142,12 @@ chrome.webRequest.onBeforeRequest.addListener(
     if (details.tabId < 0) return;
     const url = new URL(details.url);
     const efg = readEfg(url);
-    if (!efg || !/audio/i.test(efg.vencode_tag || "") || !efg.video_id) return;
+    // Instagram names the video by asset id (its video_id is null).
+    const videoId = efg && (efg.video_id || efg.xpv_asset_id);
+    if (!videoId || !/audio/i.test(efg.vencode_tag || "")) return;
     url.searchParams.delete("bytestart");
     url.searchParams.delete("byteend");
-    const id = String(efg.video_id);
+    const id = String(videoId);
     const entry = { url: url.toString(), duration: Number(efg.duration_s) || null, at: Date.now() };
     getAudioLog(details.tabId).then((log) => {
       const known = log.get(id);
@@ -259,6 +261,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           position: message.position,
           // YouTube captions, when the video has some: no audio is needed then.
           captions: message.captions || null,
+          // The next reel, made while another is watched: after what is watched,
+          // and only its first `until` seconds.
+          ahead: !!message.ahead,
+          // The language spoken, when the site says so (a hint: still checked).
+          spokenHint: message.spokenHint || null,
+          until: message.until || null,
           languages: FOL_LANGUAGES.map((l) => l.code),
           targetLanguage: settings.targetLanguage,
           speechModel: settings.speechModel,

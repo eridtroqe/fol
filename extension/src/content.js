@@ -100,6 +100,11 @@
   // streams, protected video) does fol fall back to live mode, translating as
   // the video plays.
   //
+  // Reels (Shorts, TikTok, Instagram and Facebook Reels): once the viewer turns
+  // translation on, it stays on as they scroll; the next two reels are
+  // translated meanwhile, as far as the site has loaded them, so that a reel
+  // usually has its subtitles the moment it comes up.
+  //
   // entry.mode: "idle" | "preparing" (the video waits) | "ready" (timed
   // subtitles; later parts may still be in the making) | "live"
   const LEAD_SECONDS = 5; // translated ahead of the viewer before the video (re)starts...
@@ -111,6 +116,9 @@
   const TAP_MIN_SECONDS = 12; // YouTube: wait until the player has downloaded this much more...
   const TAP_MAX_SECONDS = 120; // ...and hand over at most this much at a time
   const TAP_WAIT_MS = 5000; // a waiting viewer: if it hasn't by then, listen behind the curtain
+  const AHEAD_COUNT = 2; // reels: the next ones translated while one is watched...
+  const AHEAD_SECONDS = 90; // ...up to this far into each (the rest once it's watched)
+  const AHEAD_LEAD = 20; // ...once the watched one is this far ahead (or done), so it never waits for them
 
   function buttonLabel(entry) {
     if (entry && entry.mode === "preparing") return "✕ Cancel";
@@ -159,8 +167,50 @@
       const m = path.match(/[?&]v=([\w-]{11})/) || path.match(/\/(?:shorts|live|embed)\/([\w-]{11})/);
       return m ? m[1] : null;
     }
+    // On reels pages the address names the reel on screen, and changes as you
+    // scroll: there a reel is named by its own wrapper, or by its length.
+    if (onReels()) return elementVideoId(entry.video);
     const m = path.match(/\/(?:reel|reels|videos|video|watch)\/(\d{6,})/) || path.match(/[?&]v=(\d{6,})/);
     return m ? m[1] : null;
+  }
+
+  // Pages where videos are scrolled through one by one.
+  function onReels() {
+    const p = location.pathname;
+    if (platform === "youtube") return /^\/shorts\//.test(p);
+    if (platform === "tiktok") return /^\/(foryou|following|friends)?\/?$|\/video\/\d/.test(p);
+    return /^\/reels?\//.test(p);
+  }
+
+  // An id the page puts on the video's own wrapper (TikTok's feed items).
+  function elementVideoId(video) {
+    for (let el = video, i = 0; el && i < 8; el = el.parentElement, i++) {
+      if (i && el.querySelectorAll("video").length > 1) break; // that holds other videos too
+      for (const attr of el.attributes) {
+        if (/^(src|poster|style|class)$/.test(attr.name)) continue;
+        const m = /\d{15,20}/.exec(attr.value);
+        if (m) return m[0];
+      }
+    }
+    return null;
+  }
+
+  // What the engine needs to know to name the video and find its audio. The
+  // same for a reel made ahead and, later, watched, so the work is found again.
+  function describe(entry) {
+    const v = entry.video;
+    const reels = onReels() && platform !== "youtube";
+    return {
+      platform,
+      src: v.currentSrc || v.src || "",
+      pageVideoId: pageVideoId(entry),
+      // Names the video when nothing else does (e.g. a feed): page + length.
+      pageKey: reels
+        ? location.host + "/reels#" + v.duration.toFixed(2) + "#" + (v.currentSrc || v.src || "")
+        : location.host + location.pathname + location.search + "#" + Math.round(v.duration),
+      duration: v.duration,
+      spokenHint: v.dataset.folSpoken || null // set by FolPageMedia.captions()
+    };
   }
 
   // YouTube plays ads in the same <video>.
@@ -169,8 +219,11 @@
   function requestTranslation(id) {
     const entry = tracked.get(id);
     if (!entry) return;
-    if (entry.mode === "preparing") return cancelPrepare(entry);
-    if (entry.mode === "ready" || entry.mode === "live") return stopTranslation(entry);
+    if (entry.mode === "preparing" || entry.mode === "ready" || entry.mode === "live") {
+      following = false;
+      return entry.mode === "preparing" ? cancelPrepare(entry) : stopTranslation(entry);
+    }
+    following = onReels();
     prepare(entry);
   }
 
@@ -197,6 +250,9 @@
 
   async function prepare(entry) {
     const v = entry.video;
+    stopAhead(entry); // the translation so far is saved: the job below finds it
+    entry.followedSrc = v.currentSrc || v.src;
+    entry.followedId = pageVideoId(entry);
     entry.wasPlaying = !v.paused;
     entry.playWhenReady = true;
     entry.resumeAt = v.currentTime;
@@ -251,12 +307,7 @@
       .sendMessage({
         type: "FOL_VIDEO_PREPARE",
         jobId,
-        platform,
-        src: v.currentSrc || v.src || "",
-        pageVideoId: pageVideoId(entry),
-        // Names the video when the URL doesn't (e.g. a feed): page + length.
-        pageKey: location.host + location.pathname + location.search + "#" + Math.round(v.duration),
-        duration: v.duration,
+        ...describe(entry),
         position: position(entry),
         captions: entry.captions || null
       })
@@ -301,8 +352,9 @@
 
   // How far the translation reaches from time t without a gap (t itself if
   // there's none yet).
-  function translatedUntil(entry, t) {
-    for (const p of entry.parts) if (p.start <= t + GAP_TOLERANCE && p.end > t) t = p.end;
+  const translatedUntil = (entry, t) => reach(entry.parts, t);
+  function reach(parts, t) {
+    for (const p of [...parts].sort((a, b) => a.start - b.start)) if (p.start <= t + GAP_TOLERANCE && p.end > t) t = p.end;
     return t;
   }
 
@@ -626,6 +678,7 @@
 
   chrome.runtime.onMessage.addListener((msg) => {
     if (!msg) return;
+    if (onAheadMessage(msg)) return;
     if (msg.type === "FOL_ASR_PROGRESS") {
       // Model download/loading progress.
       for (const entry of tracked.values()) {
@@ -654,6 +707,147 @@
     }
   });
 
+  // ---- Reels: translation stays on while scrolling, the next ones made ahead
+  let following = false; // the viewer turned translation on for a reel
+
+  const hasLength = (v) => v.readyState >= 1 && Number.isFinite(v.duration) && v.duration > 0;
+
+  // The video on screen: the one most visible, if most of it is.
+  function watchedEntry() {
+    let best = null, most = 0;
+    for (const entry of tracked.values()) {
+      const r = entry.video.getBoundingClientRect();
+      const w = Math.min(r.right, innerWidth) - Math.max(r.left, 0);
+      const h = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
+      const seen = w > 0 && h > 0 ? w * h : 0;
+      if (seen > most && seen >= 0.6 * r.width * r.height) { best = entry; most = seen; }
+    }
+    return best;
+  }
+
+  // The reels after the watched one, in the page's order.
+  const after = (a, b) => !!(a.video.compareDocumentPosition(b.video) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const reelsAfter = (watched) => [...tracked.values()]
+    .filter((e) => e !== watched && after(watched, e))
+    .sort((a, b) => (after(a, b) ? -1 : 1))
+    .slice(0, AHEAD_COUNT);
+
+  // YouTube Shorts plays all of them in one <video>, and its address may name
+  // the new Short a moment after it's loaded: wait for that, since the address
+  // names the translation.
+  const addressLags = (entry) => platform === "youtube" && entry.followedSrc != null &&
+    (entry.video.currentSrc || entry.video.src) !== entry.followedSrc && pageVideoId(entry) === entry.followedId;
+
+  function followReels() {
+    if (following && (!onReels() || !settings.enabled)) following = false;
+    if (!following) {
+      for (const entry of tracked.values()) stopAhead(entry);
+      return;
+    }
+    const watched = watchedEntry();
+    if (!watched) return; // between two reels
+    for (const entry of tracked.values()) {
+      // Scrolled away: stop there (what was translated is saved).
+      if (entry !== watched && entry.mode !== "idle") stopTranslation(entry, { newVideo: true });
+    }
+    if (watched.mode === "idle" && hasLength(watched.video) && !addressLags(watched)) prepare(watched);
+
+    const next = reelsAfter(watched);
+    for (const entry of tracked.values()) if (entry.ahead && !next.includes(entry)) stopAhead(entry);
+    for (const entry of next) if (entry.ahead && entry.ahead.canListen) aheadTap(entry);
+    // One at a time, in order, and only while the watched one doesn't need the engine.
+    const t = watched.video.currentTime;
+    if (watched.mode !== "ready" || (!watched.complete && translatedUntil(watched, t) - t < AHEAD_LEAD)) return;
+    for (const entry of next) {
+      if (entry.mode !== "idle" || !hasLength(entry.video)) return;
+      if (entry.ahead && entry.ahead.src !== (entry.video.currentSrc || entry.video.src)) stopAhead(entry);
+      if (!entry.ahead) return void startAhead(entry);
+      if (entry.ahead.state === "starting" || entry.ahead.state === "working") return;
+      // done, failed, or waiting for the site to load more of it: the next one
+    }
+  }
+  setInterval(followReels, 500);
+
+  function setAhead(entry, state) {
+    entry.ahead.state = state;
+    entry.overlay.dataset.folAhead = state;
+    if (state === "done" || state === "failed") clearInterval(entry.ahead.alive);
+  }
+
+  async function startAhead(entry) {
+    const v = entry.video;
+    const ahead = (entry.ahead = {
+      jobId: Date.now() * 1000 + Math.floor(Math.random() * 1000), src: v.currentSrc || v.src,
+      language: settings.targetLanguage, parts: [], canListen: false
+    });
+    setAhead(entry, "starting");
+    const captions = typeof FolPageMedia === "object" ? await FolPageMedia.captions(v, {
+      pageVideoId: pageVideoId(entry), targetLanguage: settings.targetLanguage, languages: FOL_LANGUAGES.map((l) => l.code)
+    }).catch(() => null) : null;
+    if (entry.ahead !== ahead) return;
+    const r = await chrome.runtime
+      .sendMessage({ type: "FOL_VIDEO_PREPARE", jobId: ahead.jobId, ...describe(entry), position: 0, captions, ahead: true, until: AHEAD_SECONDS })
+      .catch((e) => ({ ok: false, error: e.message }));
+    if (entry.ahead !== ahead) return void cancelJob(ahead.jobId);
+    if (!r || !r.ok) return setAhead(entry, "failed");
+    if (ahead.state === "done" || ahead.state === "failed") return; // (already: it was saved)
+    if (ahead.state === "starting") setAhead(entry, "working");
+    ahead.alive = setInterval(() => {
+      chrome.runtime.sendMessage({ target: "offscreen", type: "FOL_VIDEO_ALIVE", jobId: ahead.jobId, position: 0 }).catch(() => {});
+    }, 5000);
+  }
+
+  function stopAhead(entry) {
+    const ahead = entry.ahead;
+    if (!ahead) return;
+    clearInterval(ahead.alive);
+    if (ahead.state !== "done" && ahead.state !== "failed") cancelJob(ahead.jobId);
+    entry.ahead = null;
+    delete entry.overlay.dataset.folAhead;
+  }
+
+  // The engine wants more of a reel made ahead: what its player has downloaded
+  // (TikTok loads the next reel early). Tried every 2 s until there's enough.
+  async function aheadTap(entry) {
+    const ahead = entry.ahead, v = entry.video;
+    if (ahead.tapping || performance.now() - (ahead.tapAt || 0) < 2000) return;
+    if (typeof FolPageMedia !== "object" || !/^blob:/.test(v.src)) return setAhead(entry, "waiting");
+    ahead.tapping = true;
+    ahead.tapAt = performance.now();
+    try {
+      const end = Math.min(v.duration, AHEAD_SECONDS);
+      const from = reach(ahead.parts, 0);
+      const heard = await FolPageMedia.audio(v, from, Math.min(end, from + TAP_MAX_SECONDS), TAP_MIN_SECONDS, from);
+      if (entry.ahead !== ahead || !ahead.canListen) return;
+      const last = !!heard && heard.to >= end - 1;
+      if (!heard || (!last && heard.to - heard.from < TAP_MIN_SECONDS)) return setAhead(entry, "waiting");
+      ahead.canListen = false;
+      const r = await chrome.runtime
+        .sendMessage({
+          target: "offscreen", type: "FOL_SCAN_AUDIO", jobId: ahead.jobId, from: heard.from, to: last ? end : heard.to, last,
+          pcm: FolFastListen.toBase64Pcm16(heard.audio)
+        })
+        .catch(() => null);
+      if (entry.ahead === ahead) setAhead(entry, r && r.ok ? "working" : "failed");
+    } catch (e) {
+      if (entry.ahead === ahead) setAhead(entry, "waiting");
+    } finally {
+      ahead.tapping = false;
+    }
+  }
+
+  function onAheadMessage(msg) {
+    if (!/^FOL_VIDEO_/.test(msg.type || "")) return false;
+    const entry = [...tracked.values()].find((e) => e.ahead && e.ahead.jobId === msg.jobId);
+    if (!entry) return false;
+    const ahead = entry.ahead;
+    if (msg.type === "FOL_VIDEO_NEED_AUDIO") ahead.canListen = true;
+    else if (msg.type === "FOL_VIDEO_PART") ahead.parts.push(...msg.parts);
+    else if (msg.type === "FOL_VIDEO_DONE") setAhead(entry, "done");
+    else if (msg.type === "FOL_VIDEO_FAILED") setAhead(entry, "failed");
+    return true;
+  }
+
   function track(video) {
     if (video.dataset.folId || !isPlayer(video)) return false;
     const id = "fol-" + nextId++;
@@ -672,7 +866,10 @@
     tracked.set(id, entry);
     // A different video loaded into the same player (e.g. swiping to the next
     // reel): its translation no longer applies.
-    video.addEventListener("emptied", () => { if (entry.mode !== "idle") stopTranslation(entry, { newVideo: true }); });
+    video.addEventListener("emptied", () => {
+      stopAhead(entry);
+      if (entry.mode !== "idle") stopTranslation(entry, { newVideo: true });
+    });
     return true;
   }
 
@@ -680,6 +877,7 @@
     let changed = false;
     for (const [id, entry] of tracked) {
       if (!entry.video.isConnected) {
+        stopAhead(entry);
         stopTranslation(entry);
         entry.overlay.remove();
         tracked.delete(id);
@@ -727,6 +925,7 @@
     document.documentElement.dataset.folSize = settings.subtitleSize || "large";
     for (const entry of tracked.values()) {
       entry.overlay.hidden = !settings.enabled;
+      if (entry.ahead && (!settings.enabled || entry.ahead.language !== settings.targetLanguage)) stopAhead(entry);
       if (!settings.enabled) stopTranslation(entry);
       else if (entry.mode === "ready" && entry.cuesLanguage !== settings.targetLanguage) {
         // New language: translate again (what was said so far is saved, so this is quick).

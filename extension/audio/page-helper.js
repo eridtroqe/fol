@@ -346,7 +346,7 @@
   const LISTED_LIMIT = 300;
 
   function note(id, record) {
-    if (!id || !record.tracks.length) return;
+    if (!id || (!record.tracks.length && !record.spoken)) return; // (the language spoken helps too)
     listed.delete(String(id));
     listed.set(String(id), { ...record, at: Date.now() });
     while (listed.size > LISTED_LIMIT) listed.delete(listed.keys().next().value);
@@ -528,16 +528,23 @@
 
   // ---- TikTok, Facebook, Instagram
   // Which listed video this <video> is: the id in the page's address, or one
-  // the page puts on the video's surroundings (TikTok's feed), or else the
-  // only listed video of the same length.
+  // the page puts on the video's own surroundings (TikTok's feed), or else, for
+  // a video with no id around it, the only listed video of the same length.
   function listedFor(video, pageVideoId) {
     if (pageVideoId && listed.has(String(pageVideoId))) return listed.get(String(pageVideoId));
+    let named = false;
     for (let el = video, i = 0; el && i < 15; el = el.parentElement, i++) {
+      if (i && el.querySelectorAll("video").length > 1) break; // that holds other videos too (a feed)
       for (const attr of el.attributes || []) {
+        if (/^(src|poster|style|class)$/.test(attr.name)) continue;
         const m = /\d{15,20}/.exec(attr.value);
-        if (m && listed.has(m[0])) return listed.get(m[0]);
+        if (!m) continue;
+        if (listed.has(m[0])) return listed.get(m[0]);
+        named = true;
       }
     }
+    // Named, but not listed (yet): another listed video of about the same length isn't it.
+    if (named) return null;
     const same = [...listed.values()].filter((r) => r.duration && Math.abs(r.duration - video.duration) <= 1);
     return same.length === 1 ? same[0] : null;
   }
@@ -554,12 +561,27 @@
     return { ok: true, language: picked.language, kind: picked.kind, format: /^\uFEFF?WEBVTT/.test(text) ? "vtt" : "srt", text };
   }
 
+  // The language spoken, when the site says so: sent with every answer, also
+  // without captions, so the speech engine can get ready for it.
+  function spokenOf(video, player, pageVideoId) {
+    try {
+      if (player) {
+        const response = player.getPlayerResponse();
+        return youtubeSpoken(player, (response && response.captions && response.captions.playerCaptionsTracklistRenderer) || {});
+      }
+      return (listedFor(video, pageVideoId) || {}).spoken || null;
+    } catch {
+      return null;
+    }
+  }
+
   async function getCaptions({ folId, pageVideoId, targetLanguage, languages }) {
     const video = document.querySelector(`video[data-fol-id="${CSS.escape(String(folId))}"]`);
     if (!video) return { ok: false, why: "no such video" };
     const player = video.closest(".html5-video-player");
-    if (player && typeof player.getPlayerResponse === "function") return youtubeCaptions(player, targetLanguage, languages);
-    return listedCaptions(video, pageVideoId, targetLanguage, languages);
+    const youtube = player && typeof player.getPlayerResponse === "function" ? player : null;
+    const r = youtube ? await youtubeCaptions(youtube, targetLanguage, languages) : await listedCaptions(video, pageVideoId, targetLanguage, languages);
+    return { ...r, spoken: spokenOf(video, youtube, pageVideoId) };
   }
 
   // ======================================================== answering

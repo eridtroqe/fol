@@ -35,6 +35,15 @@ the user's native language.
     so the video doesn't stop; it only waits a few seconds when you jump past
     what the player has downloaded. Facebook and Instagram buffer in a worker
     fol can't see, but there fol downloads the video's whole audio file.
+  - Scrolling reels (YouTube Shorts, TikTok, Instagram and Facebook Reels):
+    once you turn translation on, it stays on as you scroll. While you watch
+    one reel, fol translates the next two (their first 90 s) in the
+    background, after the one you're watching, so the next reel usually has
+    its subtitles as soon as it comes up. That works for the reels the site
+    has already loaded: Instagram loads the next three, TikTok and Facebook
+    the next one (the one after comes as you scroll). YouTube Shorts loads a
+    Short only when it comes up, so there each Short is translated then
+    (with captions, in a moment; else from the player's audio, a few seconds).
   - Where neither works (and on other sites when no audio file is found),
     fol **listens to the video itself**:
     it plays it muted at 4× behind a curtain and records the sound, then puts
@@ -47,6 +56,17 @@ the user's native language.
     Whisper detects which of the three languages is spoken and writes it down
     with timings. Whisper base handles English and Italian; Albanian speech uses
     the larger large-v3-turbo model, because the small ones get Albanian wrong.
+    To be quick about it:
+    - On a graphics card that supports it, Whisper base runs in half
+      precision, about a third faster with the same text.
+    - The part you wait for is kept short (about 10 s from where you are), so
+      the video starts sooner; the rest of it follows. (Not with the large
+      model, where a short part saves little.)
+    - Parts without speech (music, noise) are skipped: a small speech detector
+      (Silero VAD, 2 MB) finds them, so Whisper doesn't run on them or make up
+      words for them.
+    - When Albanian is likely (the site says so, or it was the last language
+      heard), the large model is loaded and made ready ahead.
   - The text is translated by Chrome's built-in on-device translator when it
     already has the language pair, or otherwise by small offline OPUS-MT models,
     one per direction (Italian ↔ Albanian goes through English). M2M100, a
@@ -55,7 +75,7 @@ the user's native language.
     mode), a few seconds behind. On YouTube, fol waits for ads to finish first.
   - Audio never leaves your computer. Models download from huggingface.co right
     after fol is installed (Whisper base about 210 MB, the Albanian speech model
-    about 570 MB, each translation direction about 140 MB), and again only for
+    about 570 MB, each translation direction about 140 MB, the speech detector 2 MB), and again only for
     what a new language or speech model needs, so videos never wait for a
     download. The settings page and the popup show the download's progress.
     A long video with an audio file starts about as soon as a short one.
@@ -104,7 +124,9 @@ watched faster than it can be translated stops at most once; that models are
 downloaded ahead, with no video open; that captions a site lists (TikTok-style
 WebVTT, Facebook-style SRT) are used instead of the audio; that a player
 streaming MP4 pieces through Media Source is translated from what it has
-downloaded, without the curtain, even after a seek; and live mode
+downloaded, without the curtain, even after a seek; that while scrolling
+reels the next two are translated ahead and come up with their subtitles at
+once; that a stretch without speech gets no made-up subtitles; and live mode
 for a video with no fixed length. Needs ffmpeg and openssl).
 The audio test downloads the models the first time. To run part of it:
 `node extension/audio/test/run.mjs sq en,it` (spoken languages, then targets), or

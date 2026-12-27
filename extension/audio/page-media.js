@@ -118,6 +118,9 @@ const FolPageMedia = (() => {
 
   async function captions(video, { pageVideoId, targetLanguage, languages }) {
     const r = await ask("captions", { folId: video.dataset.folId, pageVideoId, targetLanguage, languages }, 12000);
+    // The language spoken, when the site says so (read by src/content.js for the speech engine).
+    if (r.spoken) video.dataset.folSpoken = r.spoken;
+    else delete video.dataset.folSpoken;
     if (!r.ok) return null;
     const segments = captionSegments(r.text, r.format, r.kind === "auto", video.duration);
     return segments.length ? { language: r.language, kind: r.kind, segments } : null;

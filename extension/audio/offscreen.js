@@ -27,7 +27,7 @@
 // downloaded right after fol is installed (and when the language or speech
 // model is changed), so that no video has to wait for a download: see
 // downloadModels() below.
-import { pipeline, env, Tensor } from "../vendor/transformers.min.js";
+import { pipeline, env, Tensor, AutoModel } from "../vendor/transformers.min.js";
 import { cacheGet, cachePut, cachePrune } from "./cache.js";
 
 env.allowLocalModels = false;
@@ -67,7 +67,8 @@ const MODEL_REVISIONS = {
   "Xenova/opus-mt-it-en": "fd0b89b9c052adc1f2f64152f555aa17353728be",
   "fintutto/opus-mt-en-sq": "adbd4cd37b470b437a69f693cbcc836747bb04d1",
   "fintutto/opus-mt-sq-en": "abaf511b1932ca42f33b242156f038672a72cc2e",
-  "Xenova/m2m100_418M": "9c374f0b7aca709787cea97b047bfbbd1559d177"
+  "Xenova/m2m100_418M": "9c374f0b7aca709787cea97b047bfbbd1559d177",
+  "onnx-community/silero-vad": "e71cae966052b992a7eca6b17738916ce0eca4ec"
 };
 function pinned(id) {
   const revision = MODEL_REVISIONS[id];
@@ -77,10 +78,13 @@ function pinned(id) {
 const WHISPER_TO_ISO = { jw: "jv", haw: "haw" };
 
 let device = null;
+let gpuHalf = false; // the GPU can compute in half precision (shader-f16)
 async function pickDevice() {
   if (device) return device;
   try {
-    device = navigator.gpu && (await navigator.gpu.requestAdapter()) ? "webgpu" : "wasm";
+    const adapter = navigator.gpu && (await navigator.gpu.requestAdapter());
+    device = adapter ? "webgpu" : "wasm";
+    gpuHalf = !!adapter && adapter.features.has("shader-f16");
   } catch {
     device = "wasm";
   }
@@ -109,40 +113,109 @@ function progressReporter(tabId, label) {
 }
 
 // ---- models (loaded once, reused)
-// The files each speech model needs depend on where it runs.
+// The files each speech model needs depend on where it runs. On a GPU that
+// computes in half precision, the base and small models run in it: about a
+// third faster than full precision with a 4-bit decoder, the same text. (The
+// large model is fastest as it is: 4-bit, half precision.)
 function asrOptions(size, dev) {
   if (size === "turbo") {
     return dev === "webgpu"
       ? { device: "webgpu", dtype: { encoder_model: "q4f16", decoder_model_merged: "q4f16" } }
       : { device: "wasm", dtype: { encoder_model: "q4", decoder_model_merged: "q4" } };
   }
+  if (dev === "webgpu" && gpuHalf) return { device: "webgpu", dtype: { encoder_model: "fp16", decoder_model_merged: "fp16" } };
   return dev === "webgpu"
     ? { device: "webgpu", dtype: { encoder_model: "fp32", decoder_model_merged: "q4" } }
     : { device: "wasm", dtype: { encoder_model: "q8", decoder_model_merged: "q8" } };
 }
 const MT_OPTIONS = { device: "wasm", dtype: "q8" };
 
+// A speech model, on the GPU if it works there (in half precision if that
+// fails, as before), else on the CPU.
+async function loadAsr(id, size, onProgress) {
+  const dev = await pickDevice();
+  const load = (options) => pipeline("automatic-speech-recognition", id, { ...options, revision: pinned(id), progress_callback: onProgress });
+  if (dev === "webgpu") {
+    try {
+      return await load(asrOptions(size, "webgpu"));
+    } catch (e) {
+      let error = e;
+      if (gpuHalf && size !== "turbo") {
+        console.warn("fol: half precision failed on the GPU, using full precision", e);
+        gpuHalf = false;
+        try {
+          return await load(asrOptions(size, "webgpu"));
+        } catch (e2) {
+          error = e2;
+        }
+      }
+      console.warn("fol: WebGPU failed, using WebAssembly", error);
+      device = "wasm";
+    }
+  }
+  return load(asrOptions(size, "wasm"));
+}
+
 const asrCache = new Map();
 function getAsr(size, tabId) {
   const id = SPEECH_MODELS[size] || SPEECH_MODELS.base;
   if (!asrCache.has(id)) {
     const p = (async () => {
-      const dev = await pickDevice();
       const onProgress = progressReporter(tabId, size === "turbo" ? "large speech model" : "speech model");
       await downloading.get(id); // being downloaded right now: wait, then load it from the cache
-      try {
-        return (await pipeline("automatic-speech-recognition", id, { ...asrOptions(size, dev), revision: pinned(id), progress_callback: onProgress }));
-      } catch (e) {
-        if (dev !== "webgpu") throw e;
-        console.warn("fol: WebGPU failed, using WebAssembly", e);
-        device = "wasm";
-        return (await pipeline("automatic-speech-recognition", id, { ...asrOptions(size, "wasm"), revision: pinned(id), progress_callback: onProgress }));
-      }
+      return loadAsr(id, size, onProgress);
     })();
     p.catch(() => asrCache.delete(id));
     asrCache.set(id, p);
   }
   return asrCache.get(id);
+}
+
+// The large model takes a few seconds to load: when Albanian is likely (the
+// site says so, or it was the last language heard), it's loaded meanwhile.
+// (Only loaded: a trial run would hold up whatever the GPU does next.)
+let lastSpoken = null; // the language last heard, while this page lives
+function preloadAsr(size, tabId) {
+  getAsr(size, tabId).catch(() => {});
+}
+
+// ---- speech detection
+// Silero VAD (2 MB, MIT, on the CPU). A part with no 0.25 s of speech in a row
+// is not transcribed: instrumental music rarely has that, and speech, even
+// under loud music, always does. It stops at the first such stretch, so speech
+// costs little and music about 0.15 s per part (instead of a Whisper run, which
+// may also make up words). If it can't run, every part counts as speech.
+const VAD_MODEL = "onnx-community/silero-vad";
+const VAD_OPTIONS = { config: { model_type: "custom" }, dtype: "fp32", device: "wasm" };
+let vadModel = null;
+function getVad() {
+  vadModel ??= (async () => {
+    await downloading.get(VAD_MODEL);
+    return AutoModel.from_pretrained(VAD_MODEL, { ...VAD_OPTIONS, revision: pinned(VAD_MODEL) });
+  })();
+  vadModel.catch(() => (vadModel = null));
+  return vadModel;
+}
+
+async function hasSpeech(audio) {
+  let vad;
+  try {
+    vad = await getVad();
+  } catch (e) {
+    console.warn("fol: speech detection unavailable", e);
+    return true;
+  }
+  const FRAME = 512, RUN = 8; // 32 ms frames; 8 in a row
+  const sr = new Tensor("int64", BigInt64Array.from([BigInt(RATE)]), []);
+  let state = new Tensor("float32", new Float32Array(2 * 128), [2, 1, 128]);
+  let run = 0;
+  for (let i = 0; i + FRAME <= audio.length; i += FRAME) {
+    const { output, stateN } = await vad({ input: new Tensor("float32", audio.slice(i, i + FRAME), [1, FRAME]), sr, state });
+    state = stateN;
+    run = output.data[0] >= 0.5 ? run + 1 : 0;
+    if (run >= RUN) return true;
+  }
+  return false;
 }
 
 // CPU only: these models are quick there, and the GPU-friendly half-precision
@@ -176,6 +249,7 @@ async function modelsNeeded(targetLanguage, speechModel) {
     id: SPEECH_MODELS[size] || SPEECH_MODELS.base, task: "automatic-speech-recognition", options: asrOptions(size, dev), size,
     label: size === "turbo" ? "large speech model (for Albanian)" : "speech model"
   }));
+  out.push({ id: VAD_MODEL, kind: "vad", options: VAD_OPTIONS, files: ["onnx/model.onnx"], label: "speech detector" });
   for (const src of DEFAULT_LANGUAGES) {
     if (src === targetLanguage || (await chromeHasPair(src, targetLanguage))) continue;
     for (const id of opusRoute(src, targetLanguage) || []) {
@@ -201,7 +275,7 @@ const DTYPE_SUFFIX = { fp32: "", fp16: "_fp16", q8: "_quantized", int8: "_int8",
 async function isDownloaded(m) {
   try {
     const dtypes = typeof m.options.dtype === "string" ? { encoder_model: m.options.dtype, decoder_model_merged: m.options.dtype } : m.options.dtype;
-    const files = ["config.json", "tokenizer.json", ...Object.entries(dtypes).map(([part, q]) => `onnx/${part}${DTYPE_SUFFIX[q] ?? "_" + q}.onnx`)];
+    const files = m.files || ["config.json", "tokenizer.json", ...Object.entries(dtypes).map(([part, q]) => `onnx/${part}${DTYPE_SUFFIX[q] ?? "_" + q}.onnx`)];
     const cache = await caches.open("transformers-cache");
     for (const f of files) if (!(await cache.match(`https://huggingface.co/${m.id}/resolve/${pinned(m.id)}/${f}`))) return false;
     return true;
@@ -241,15 +315,10 @@ function downloadModels(targetLanguage, speechModel) {
           report({ ...at, pct: Math.min(99, Math.floor((loaded / total) * 100)) });
         };
         const p = (async () => {
-          let model;
-          try {
-            model = await pipeline(m.task, m.id, { ...m.options, revision: pinned(m.id), progress_callback: onProgress });
-          } catch (e) {
-            // Like getAsr(): without a working GPU, the CPU versions are what will be used.
-            if (!m.size || m.options.device !== "webgpu") throw e;
-            device = "wasm";
-            model = await pipeline(m.task, m.id, { ...asrOptions(m.size, "wasm"), revision: pinned(m.id), progress_callback: onProgress });
-          }
+          // (Speech models as getAsr() loads them: what works on this computer.)
+          const model = m.size ? await loadAsr(m.id, m.size, onProgress)
+            : m.kind === "vad" ? await AutoModel.from_pretrained(m.id, { ...m.options, revision: pinned(m.id), progress_callback: onProgress })
+            : await pipeline(m.task, m.id, { ...m.options, revision: pinned(m.id), progress_callback: onProgress });
           await model.dispose();
         })();
         downloading.set(m.id, p.catch(() => {}));
@@ -274,7 +343,7 @@ function downloadModels(targetLanguage, speechModel) {
 }
 
 // Nothing to do: the service worker may close this page to give back the memory.
-const isIdle = () => jobs.size === 0 && asrCache.size === 0 && mtCache.size === 0 && downloading.size === 0;
+const isIdle = () => jobs.size === 0 && asrCache.size === 0 && mtCache.size === 0 && downloading.size === 0 && !vadModel;
 
 // Which OPUS-MT models translate src -> tgt: direct, or through English.
 function opusRoute(src, tgt) {
@@ -498,13 +567,25 @@ function toCues(segments, texts) {
 // The models are not safe to run concurrently, so each kind has its own queue:
 // Whisper (on the GPU when there is one) and the translators (on the CPU) can
 // work side by side. Jobs queue one part at a time, so several tabs take turns.
+// Work for videos made ahead (the next reels) only runs when nothing that is
+// being watched waits.
 function makeQueue() {
-  let last = Promise.resolve();
-  return (fn) => {
-    const run = last.then(fn, fn);
-    last = run.catch(() => {});
-    return run;
+  const waiting = [[], []]; // [watched, ahead]
+  let busy = false;
+  const next = () => {
+    if (busy) return;
+    const task = waiting[0].shift() || waiting[1].shift();
+    if (!task) return;
+    busy = true;
+    Promise.resolve().then(task.fn).then(task.resolve, task.reject).finally(() => {
+      busy = false;
+      next();
+    });
   };
+  return (fn, ahead = false) => new Promise((resolve, reject) => {
+    waiting[ahead ? 1 : 0].push({ fn, resolve, reject });
+    next();
+  });
 }
 const onSpeech = makeQueue();
 const onTranslator = makeQueue();
@@ -514,7 +595,7 @@ const onTranslator = makeQueue();
 // page gone) the job stops. Background tabs may only get to say it once a minute.
 const ALIVE_LIMIT_MS = 150000;
 function newJob(msg) {
-  const job = { id: msg.jobId, tabId: msg.tabId, position: msg.position || 0, cancelled: false, heard: null, timer: null };
+  const job = { id: msg.jobId, tabId: msg.tabId, position: msg.position || 0, ahead: !!msg.ahead, cancelled: false, heard: null, timer: null };
   job.cancel = () => {
     job.cancelled = true;
     if (job.heard) job.heard.reject(new Error("cancelled"));
@@ -556,9 +637,13 @@ function takeNext(todo, position) {
 }
 
 const isSilent = (part) => rmsOf(part.audio) <= 0.004;
+const VIEWER_LEAD = 5; // as LEAD_SECONDS in src/content.js
 
 async function processVideo(msg, job) {
   const { tabId, jobId, key, url, targetLanguage: tgt, speechModel, languages, duration, captions } = msg;
+  // A video made ahead (the next reel) is only translated up to this point;
+  // the rest, if any, once it is watched.
+  const until = msg.until ? Math.min(duration, msg.until) : duration;
   const tKey = key + "|" + (captions ? "captions:" + captions.language + ":" + captions.kind : speechModel || "auto");
   const trKey = tKey + "|" + tgt;
   const auto = !speechModel || speechModel === "auto";
@@ -575,7 +660,7 @@ async function processVideo(msg, job) {
   const savedTranslation = await cacheGet("translations", trKey);
   const translated = savedParts(savedTranslation, "cues", duration);
   if (translated.length) send(translated, "translation");
-  if (!gapsIn(translated, duration).length) return done("translation");
+  if (!gapsIn(translated, until).length) return done("translation");
 
   // 2. What is already transcribed (e.g. for another language): only translate.
   //    Captions are as good as a transcript.
@@ -583,10 +668,12 @@ async function processVideo(msg, job) {
   const transcript = captions
     ? { language: captions.language, parts: captionParts(captions.segments, duration) }
     : { language: savedTranscript ? savedTranscript.language : null, parts: savedParts(savedTranscript, "segments", duration) };
-  const missing = gapsIn(translated, duration);
+  const missing = gapsIn(translated, until);
   const todo = transcript.parts.filter((p) => missing.some(([a, b]) => p.start < b - 0.1 && p.end > a + 0.1));
   const cached = captions ? "captions" : gapsIn(transcript.parts, duration).length ? "" : "transcript";
   if (captions) preloadTranslators(captions.language, tgt, tabId);
+  const hint = msg.spokenHint ? String(msg.spokenHint).toLowerCase().split(/[-_]/)[0] : null;
+  if (auto && !cached && [hint, lastSpoken].some((l) => AUTO_LARGE.has(l))) preloadAsr("turbo", tabId);
 
   // 3. The rest needs the video's audio.
   let asr = null, speechFound = transcript.parts.some((p) => p.segments.length);
@@ -597,7 +684,8 @@ async function processVideo(msg, job) {
     if (url) {
       progress("getting the audio");
       const audio = await decodeAudioFile(url);
-      for (const [from, to] of gapsIn(transcript.parts, duration)) todo.push(...partsToTranscribe(audio, 0, from, to));
+      // (Made ahead: the parts that start before `until`, so none is cut short.)
+      for (const [from, to] of gapsIn(transcript.parts, duration)) todo.push(...partsToTranscribe(audio, 0, from, to).filter((p) => p.start < until));
     }
   }
 
@@ -607,21 +695,41 @@ async function processVideo(msg, job) {
     const next = [part, ...todo.filter((p) => p.audio && p.start > part.start).slice(0, 2)];
     const probe = next.reduce((best, p) => (rmsOf(p.audio) > rmsOf(best.audio) ? p : best));
     progress("finding the spoken language", part);
-    transcript.language = await detectLanguage(await getAsr(auto ? "base" : speechModel, tabId), probe.audio, allowed);
+    transcript.language = lastSpoken = await detectLanguage(await getAsr(auto ? "base" : speechModel, tabId), probe.audio, allowed);
     preloadTranslators(WHISPER_TO_ISO[transcript.language] || transcript.language, tgt, tabId);
     asr = null;
   }
 
+  // The part the viewer waits for, or soon will, is made short (about 10 s from
+  // where they are), so the video starts sooner; the rest of it comes next. Not
+  // with the large model: most of its work is the same for any part (6.7 s for
+  // 28 s, 5.2 s for 10 s), so it would only make the parts after it late.
+  function shortenForViewer(part, size) {
+    if (size === "turbo" || job.ahead || !part.audio || part.end - part.start < 16) return part;
+    if (part.start > job.position + VIEWER_LEAD || part.end <= job.position) return part;
+    const from = Math.max(part.start, job.position) - part.audioStart;
+    const a = Math.round((from + 6) * RATE), b = Math.round((from + 12) * RATE);
+    if (b > part.audio.length - 4 * RATE) return part;
+    const cut = quietestMoment(part.audio, a, b);
+    const at = part.audioStart + cut / RATE;
+    if (at - part.start > 16) return part;
+    todo.push({ start: at, end: part.end, audio: part.audio.subarray(cut), audioStart: at });
+    return { start: part.start, end: at, audio: part.audio.subarray(0, cut), audioStart: part.audioStart };
+  }
+
+  // The part's segments, and its bounds (it may come back shorter).
   async function transcribe(part) {
     job.check();
-    if (isSilent(part)) return [];
+    if (isSilent(part) || !(await hasSpeech(part.audio))) return { ...part, segments: [] };
     if (!speechFound) await findLanguage(part);
-    asr ??= await getAsr(auto ? (AUTO_LARGE.has(transcript.language) ? "turbo" : "base") : speechModel, tabId);
+    const size = auto ? (AUTO_LARGE.has(transcript.language) ? "turbo" : "base") : speechModel;
+    asr ??= await getAsr(size, tabId);
     job.check();
+    part = shortenForViewer(part, size);
     progress("writing down what is said", part);
     const segments = await whisperPart(asr, part, transcript.language);
     if (segments.length) speechFound = true;
-    return segments;
+    return { ...part, segments };
   }
 
   async function translate({ start, end, segments }, language) {
@@ -645,18 +753,19 @@ async function processVideo(msg, job) {
     job.check();
     if (!todo.length) {
       await translating;
-      if (!gapsIn(transcript.parts, duration).length) break;
+      if (!gapsIn(transcript.parts, until).length) break;
       todo.push(...partsOfBlock(await hearMore(job)));
     }
     let part = takeNext(todo, job.position);
     if (!part.segments) {
-      part = { start: part.start, end: part.end, segments: await onSpeech(() => transcribe(part)) };
+      const heard = await onSpeech(() => transcribe(part), job.ahead);
+      part = { start: heard.start, end: heard.end, segments: heard.segments };
       transcript.parts.push(part);
       await cachePut("transcripts", tKey, transcript);
     }
     await translating;
     const language = transcript.language;
-    translating = onTranslator(() => translate(part, language));
+    translating = onTranslator(() => translate(part, language), job.ahead);
     translating.catch(() => {}); // awaited above; avoid an unhandled rejection meanwhile
   }
   done(cached);

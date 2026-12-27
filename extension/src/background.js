@@ -196,11 +196,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
     case "FOL_VIDEO_PREPARE": {
-      // Translate a whole video before it plays: find its audio, then hand the
-      // job to the speech engine. Progress and the result come back as
+      // Translate a video part by part: find its audio, then hand the job to the
+      // speech engine. Progress and the translated parts come back as
       // FOL_VIDEO_* messages forwarded to the tab.
       const tabId = sender.tab && sender.tab.id;
-      const jobId = Date.now() * 1000 + Math.floor(Math.random() * 1000);
+      const jobId = message.jobId;
       findAudioSource(tabId, message).then((source) => {
         // No audio file: the tab will listen to the video itself (fast listening).
         if (!source) source = { url: null, key: platform(message) + ":" + (message.pageVideoId || message.pageKey) };
@@ -212,11 +212,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           jobId,
           key: source.key,
           url: source.url,
+          duration: message.duration,
+          position: message.position,
           languages: FOL_LANGUAGES.map((l) => l.code),
           targetLanguage: settings.targetLanguage,
           speechModel: settings.speechModel
         })
-        ).then((r) => sendResponse(r && r.ok ? { ok: true, jobId, key: source.key } : r));
+        ).then((r) => sendResponse(r && r.ok ? { ok: true } : r));
       });
       return true;
     }
@@ -226,6 +228,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
     case "FOL_VIDEO_PROGRESS":
     case "FOL_VIDEO_NEED_AUDIO":
+    case "FOL_VIDEO_PART":
     case "FOL_VIDEO_DONE":
     case "FOL_VIDEO_FAILED":
     case "FOL_ASR_PROGRESS": {
@@ -237,6 +240,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  chrome.runtime.sendMessage({ target: "offscreen", type: "FOL_VIDEO_CANCEL", tabId }).catch(() => {});
   chrome.storage.session.remove(tabKey(tabId));
   audioLog.delete(tabId);
   chrome.storage.session.remove(audioKey(tabId));

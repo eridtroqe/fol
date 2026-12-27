@@ -12,11 +12,17 @@
 // the same "efg" request data Facebook uses; and no audio file at all (like
 // YouTube), where fol listens to the video itself, muted at 4× behind a curtain.
 // One more run checks live translation, for a video with no fixed length.
+// Long videos (the clip repeated) check the translation in parts: the video starts
+// while later parts are still being made, waits if the viewer gets ahead, and is
+// listened to about a minute at a time when there's no audio file.
 //
 // Needs ffmpeg, openssl and Playwright's Chromium. The first run downloads the
 // models (Whisper base ~210 MB, large-v3-turbo ~570 MB for Albanian speech,
 // offline translators ~140 MB per direction) into a reused profile in the temp folder.
-// Run: node extension/audio/test/run.mjs [spoken] [targets]   e.g.  it,sq en
+// Run: node extension/audio/test/run.mjs [spoken] [targets] [sections]   e.g.  it,sq en
+// Sections: short, reload, nosource, live, longfile, longlisten (default: all).
+// To run sections side by side, give each its own copy of the profile folder
+// (with the downloaded models) in FOL_TEST_PROFILE.
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -39,6 +45,9 @@ const LANGS = ["en", "it", "sq"];
 const spoken = (process.argv[2] || LANGS.join(",")).split(",");
 const targets = (process.argv[3] || LANGS.join(",")).split(",");
 
+const sections = (process.argv[4] || "short,reload,nosource,live,longfile,longlisten").split(",");
+const REPEATS = 14; // how often the clip is repeated in the long videos
+
 // Words that should show up when the clip's meaning is rendered in each language.
 const EXPECT = {
   en: ["bridge", "free", "next week", "good morning", "city"],
@@ -56,6 +65,15 @@ for (const lang of spoken) {
     "-map", "1:v", "-map", "0:a", "-shortest", "-c:v", "libvpx", "-b:v", "150k", "-c:a", "libopus", video]);
   const duration = Number(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", video]).toString());
   media[lang] = { audio, video, duration };
+}
+
+if (sections.some((s) => s.startsWith("long"))) {
+  const lang = spoken[0], audio = path.join(work, "long.ogg"), video = path.join(work, "long.webm");
+  execFileSync("ffmpeg", ["-loglevel", "error", "-stream_loop", String(REPEATS - 1), "-i", path.join(here, "fixtures", lang + ".ogg"), "-c:a", "libopus", audio]);
+  execFileSync("ffmpeg", ["-loglevel", "error", "-i", audio, "-f", "lavfi", "-i", "testsrc=size=360x640:rate=5",
+    "-map", "1:v", "-map", "0:a", "-shortest", "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-g", "10", "-b:v", "150k", "-c:a", "copy", video]);
+  const duration = Number(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", video]).toString());
+  media.long = { audio, video, duration };
 }
 
 const cors = { "access-control-allow-origin": "*", "cross-origin-resource-policy": "cross-origin" };
@@ -82,7 +100,7 @@ await new Promise((r) => cdn.listen(0, "127.0.0.1", r));
 const cdnPort = cdn.address().port;
 const filesUrl = `https://media.fol-test.example:${cdnPort}`;
 
-const VIDEO_IDS = { en: 9100000000001, it: 9100000000002, sq: 9100000000003 };
+const VIDEO_IDS = { en: 9100000000001, it: 9100000000002, sq: 9100000000003, long: 9100000000004 };
 const efg = (lang) => Buffer.from(JSON.stringify({ vencode_tag: "dash_ln_heaac_vbr3_audio", video_id: VIDEO_IDS[lang], duration_s: Math.round(media[lang].duration) })).toString("base64");
 
 function page(kind, lang) {
@@ -102,7 +120,7 @@ function page(kind, lang) {
     </div><script>const v = document.getElementById("v"); ${script}</script></body></html>`;
 }
 
-const profile = path.join(os.tmpdir(), "fol-audio-test-profile"); // reused: keeps downloaded models
+const profile = process.env.FOL_TEST_PROFILE || path.join(os.tmpdir(), "fol-audio-test-profile"); // reused: keeps downloaded models
 // Chrome can keep running an older copy of the extension's service worker from
 // a reused profile. Forget the worker scripts (not CacheStorage, which holds the
 // downloaded models) so the code under test is the current one.
@@ -131,7 +149,7 @@ const secondSubtitleAt = {}; // "it>en" -> when the second subtitle came up, wit
 const check = (ok, msg) => { console.log((ok ? "PASS " : "FAIL ") + msg); if (!ok) failures++; };
 const state = (p) => p.evaluate(() => {
   const v = document.getElementById("v"), o = document.querySelector(".fol-overlay"), s = document.querySelector(".fol-subtitles");
-  return { mode: o.dataset.folMode || "idle", cached: o.dataset.folCached || "", text: s.textContent, status: s.classList.contains("fol-status"),
+  return { mode: o.dataset.folMode || "idle", cached: o.dataset.folCached || "", complete: !!o.dataset.folComplete, text: s.textContent, status: s.classList.contains("fol-status"),
     lang: s.dataset.lang || "", t: v.currentTime, paused: v.paused, ended: v.ended,
     listening: o.classList.contains("fol-listening"), muted: v.muted, rate: v.playbackRate };
 });
@@ -158,7 +176,7 @@ async function waitReady(p, label, timeoutMs) {
     if (s.listening) {
       seen.listened = true;
       seen.maxRate = Math.max(seen.maxRate, s.rate);
-      if (!s.muted) seen.mutedWhileListening = false;
+      if (!s.muted && !s.paused) seen.mutedWhileListening = false;
     }
     if (s.mode !== "preparing") return { ...s, ...seen, secs: (Date.now() - t0) / 1000 };
     const short = s.text.replace(/\d+%.*/, "");
@@ -245,8 +263,93 @@ async function runFor(kind, source, target) {
   return { seen, secondAt };
 }
 
+// Wait until the translation shows a text subtitle; returns the state then.
+async function nextSubtitle(p, timeoutMs = 10000) {
+  for (const t0 = Date.now(); Date.now() - t0 < timeoutMs; await p.waitForTimeout(80)) {
+    const s = await state(p);
+    if (s.mode === "ready" && s.text && !s.status) return s;
+  }
+  return state(p);
+}
+const seek = (p, t) => p.evaluate((t) => { document.getElementById("v").currentTime = t; }, t);
+
+async function waitComplete(p, timeoutMs) {
+  for (const t0 = Date.now(); Date.now() - t0 < timeoutMs; await p.waitForTimeout(200)) if ((await state(p)).complete) return true;
+  return false;
+}
+
+// The clip says "good morning" at the start of each repetition, and "free" at the
+// end: so the right subtitle at a given moment shows that the timing is right.
+const OPENING = { en: /good morning/i, it: /buongiorno/i, sq: /mirëmëngjes/i };
+
+async function longVideo(kind, target) {
+  const label = `long ${kind} ${spoken[0]}→${target}`;
+  const clip = media.long.duration / REPEATS;
+  await sw.evaluate((t) => chrome.storage.sync.set({ targetLanguage: t, speechModel: "auto" }), target);
+  let p = await openPage(kind, "long");
+  await p.evaluate(() => document.getElementById("v").play());
+  await p.waitForTimeout(500);
+  await p.click(".fol-button");
+  let s = await waitReady(p, label, 300000);
+  check(s.mode === "ready" && !s.complete, `[${label}] a ${Math.round(media.long.duration)} s video starts after ${s.secs.toFixed(1)}s, before all of it is translated`);
+  s = await nextSubtitle(p);
+  check(OPENING[target].test(s.text) && !s.paused && s.t < 8, `[${label}] plays with subtitles (@${s.t.toFixed(1)}s ${s.text})`);
+
+  // Seek far ahead: the video waits there for its part, then goes on.
+  const far = 10 * clip + 0.2;
+  await seek(p, far);
+  await p.waitForTimeout(400);
+  s = await state(p);
+  check(s.mode === "preparing" || (kind === "dash" && s.mode === "ready"), `[${label}] seeking ahead waits for that part (${s.mode}: ${s.text.split("\n")[0]})`);
+  s = await waitReady(p, label, 120000);
+  s = { ...(await nextSubtitle(p)), secs: s.secs };
+  check(OPENING[target].test(s.text) && !s.paused && s.t >= far - 0.3 && s.t < far + 5, `[${label}] goes on from there after ${s.secs.toFixed(1)}s (@${s.t.toFixed(1)}s of ${far.toFixed(1)}s: ${s.text})`);
+
+  if (kind === "dash") {
+    check(await waitComplete(p, 120000), `[${label}] the rest is translated while the video plays`);
+  } else {
+    // Listened blocks: 0 to about 60 s, then the rest from the far spot. Get to
+    // the end of the first one: the video waits while the part in between is heard.
+    check(s.muted === false && s.rate === 1, `[${label}] sound and speed are back to normal`);
+    await seek(p, 50);
+    await p.waitForTimeout(300);
+    check((await state(p)).mode === "ready", `[${label}] going back to a translated part doesn't wait`);
+    let at = null;
+    for (let i = 0; i < 200 && at == null; i++) {
+      s = await state(p);
+      if (s.mode === "preparing") at = s.t; else await p.waitForTimeout(100);
+    }
+    check(at != null && at > 50 && at <= 62, `[${label}] the video waits at the end of what is translated (${at?.toFixed(1)}s${at == null ? `, stuck at ${s.t.toFixed(1)}s ${s.mode} paused=${s.paused}` : ""})`);
+    s = await waitReady(p, label, 120000);
+    check(s.mode === "ready" && s.maxRate === 4 && s.mutedWhileListening, `[${label}] hears the next part, muted at 4× (${s.secs.toFixed(1)}s)`);
+    await p.waitForTimeout(300);
+    s = await state(p);
+    check(!s.paused && Math.abs(s.t - at) < 2, `[${label}] goes on where it waited (${at?.toFixed(1)}s → ${s.t.toFixed(1)}s)`);
+    await seek(p, 7 * clip + 0.2);
+    s = await nextSubtitle(p);
+    check(OPENING[target].test(s.text), `[${label}] subtitles heard later are timed right (@${s.t.toFixed(1)}s ${s.text})`);
+    check(await waitComplete(p, 60000), `[${label}] complete once every part was heard`);
+  }
+  await p.close();
+
+  // Stopping halfway keeps what was translated. Start over in another language
+  // (what was said is saved too), stop early and come back.
+  const other = target === "en" ? spoken[0] === "it" ? "it" : "sq" : "en";
+  await sw.evaluate((t) => chrome.storage.sync.set({ targetLanguage: t }), other);
+  p = await openPage(kind, "long");
+  await p.click(".fol-button");
+  s = await waitReady(p, label + "/" + other, 120000);
+  check(s.mode === "ready" && !s.listened && s.secs < 20, `[${label}] another language reuses what was heard (${s.secs.toFixed(1)}s)`);
+  await p.close();
+  p = await openPage(kind, "long");
+  await p.click(".fol-button");
+  s = await waitReady(p, label + "/" + other, 60000);
+  check(s.mode === "ready" && s.secs < 3, `[${label}] coming back reuses the parts already translated (${s.secs.toFixed(1)}s)`);
+  await p.close();
+}
+
 try {
-  for (const source of spoken) {
+  if (sections.includes("short")) for (const source of spoken) {
     for (const target of targets) {
       const { secondAt } = await runFor(source === spoken[0] && target === targets[0] ? "file" : "dash", source, target);
       if (secondAt != null) secondSubtitleAt[source + ">" + target] = secondAt;
@@ -254,7 +357,7 @@ try {
   }
 
   // Reloading the page keeps the cache (IndexedDB), and the dash audio isn't downloaded again.
-  {
+  if (sections.includes("reload")) {
     const [source, target] = [spoken[spoken.length - 1], targets[targets.length - 1]];
     await sw.evaluate((t) => chrome.storage.sync.set({ targetLanguage: t }), target);
     const hits = cdnHits;
@@ -267,7 +370,7 @@ try {
 
   // No audio file (like YouTube): fol listens to the video itself. The timing
   // of its subtitles should match the run that had the audio file.
-  for (const [source, target] of [[spoken[0], targets[targets.length - 1]], ...(spoken.includes("sq") && spoken[0] !== "sq" ? [["sq", targets[0]]] : [])]) {
+  if (sections.includes("nosource")) for (const [source, target] of [[spoken[0], targets[targets.length - 1]], ...(spoken.includes("sq") && spoken[0] !== "sq" ? [["sq", targets[0]]] : [])]) {
     const { secondAt } = await runFor("nosource", source, target);
     const ref = secondSubtitleAt[source + ">" + target];
     if (ref != null) {
@@ -276,7 +379,7 @@ try {
   }
 
   // A video with no fixed length (live stream): live translation as it plays.
-  {
+  if (sections.includes("live")) {
     const source = spoken.includes("it") ? "it" : spoken[0];
     await sw.evaluate(() => chrome.storage.sync.set({ targetLanguage: "en" }));
     const p = await openPage("live", source);
@@ -295,6 +398,9 @@ try {
     check(!!got, `[live ${source}→en] live subtitles appear`);
     await p.close();
   }
+
+  if (sections.includes("longfile")) await longVideo("dash", targets[0]);
+  if (sections.includes("longlisten")) await longVideo("nosource", targets[0]);
 } catch (e) {
   console.error(e);
   failures++;

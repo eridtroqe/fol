@@ -9,17 +9,21 @@ the user's native language.
 - **Languages:** for now fol works with **English, Italian and Albanian**, both
   as the spoken language it listens for and as the language it translates into.
 - **Audio translation (private, on-device).** Press **Translate → XX** on a video.
-  The video pauses, fol translates the whole video, then the video continues
-  from where it was with timed subtitles. Seeking or rewinding uses those
-  subtitles; nothing is translated again. Translations are saved on your
-  computer (the last 300 videos), so pressing the button again, or reopening
-  the video later, shows them at once.
+  The video pauses while fol translates the next part of it (18 to 28 seconds
+  of speech at a time), then continues from where it was with timed subtitles
+  while fol translates the rest. It only waits again if you get ahead of the
+  translation, for example by seeking; fol then does that part first. Every
+  finished part is saved on your computer (for the last 300 videos), so nothing
+  is translated twice: rewinding, pressing the button again or reopening the
+  video later shows it at once, even if you stopped halfway.
   - fol needs the video's sound first. On Facebook it downloads the audio
     track the player streams. Where there's no audio file to download (YouTube,
     and other sites when it isn't found), fol **listens to the video itself**:
     it plays it muted at 4× behind a curtain and records the sound, then puts
-    the video back where you were. A 1-minute Short is listened to in about
-    16 seconds. Whisper understands this recording as well as normal-speed
+    the video back where you were. You can't watch meanwhile, so fol listens to
+    about a minute at a time (about 16 seconds of waiting, plus a few to
+    translate) and again each time you reach the end of what is translated.
+    Videos up to 80 seconds, like most Shorts, are done in one go. Whisper understands this recording as well as normal-speed
     audio, and the subtitles end up timed within a tenth of a second.
   - Whisper (speech recognition) runs inside the extension.
     Whisper detects which of the three languages is spoken and writes it down
@@ -34,7 +38,7 @@ the user's native language.
   - Audio never leaves your computer. Models download from huggingface.co the
     first time (Whisper base about 210 MB, the Albanian speech model about
     570 MB, each translation direction about 140 MB) and are cached after that.
-    A 2½-minute reel is ready in about 20 to 30 seconds.
+    A long video with an audio file starts about as soon as a short one.
 - **Caption translation.** When a video already shows captions, they are
   translated automatically (see `extension/captions/README.md`).
 - **Easy-to-read subtitles.** Translations are shown in a solid box with
@@ -57,7 +61,7 @@ the user's native language.
 2. Open `chrome://extensions`, switch on **Developer mode**, click
    **Load unpacked** and choose the `extension/` folder.
 3. Open a video on Facebook, Instagram, TikTok or YouTube and press **Translate → XX**.
-   The video waits while the translation is prepared (progress is shown on the
+   The video waits while its first part is translated (progress is shown on the
    video; the first time this includes the model download), then plays.
 
 ## Tests
@@ -73,10 +77,12 @@ Albanian speech, each translated into all three languages; checks that the
 video waits for the translation, resumes where it was, reuses the subtitles
 when rewinding and uses the saved translation the second time and after a
 reload; that fol can listen to a video with no audio file, muted at 4×, with
-subtitles timed like with the file; and live mode for a video with no fixed
-length. Needs ffmpeg and openssl).
+subtitles timed like with the file; that a long video starts before all of it
+is translated, waits when you get ahead and keeps what was done; and live mode
+for a video with no fixed length. Needs ffmpeg and openssl).
 The audio test downloads the models the first time. To run part of it:
-`node extension/audio/test/run.mjs sq en,it` (spoken languages, then targets).
+`node extension/audio/test/run.mjs sq en,it` (spoken languages, then targets), or
+`node extension/audio/test/run.mjs it en longfile,longlisten` (only some sections).
 
 ## Layout
 

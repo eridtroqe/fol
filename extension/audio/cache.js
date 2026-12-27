@@ -1,7 +1,9 @@
-// Saved translations, so a video is only processed once per language.
+// Saved translations, so a video is only processed once per language. Videos are
+// saved part by part (start..end in seconds); parts not reached yet are missing.
 // IndexedDB in the extension's own storage (stays on this computer).
-//   transcripts:  "<video key>|<speech model>" -> { language, segments: [{ start, end, text }] }
-//   translations: "<video key>|<speech model>|<target>" -> { cues: [{ start, end, text }] }
+//   transcripts:  "<video key>|<speech model>" -> { language, parts: [{ start, end, segments: [{ start, end, text }] }] }
+//   translations: "<video key>|<speech model>|<target>" -> { parts: [{ start, end, cues: [{ start, end, text }] }] }
+// Entries from earlier versions have segments/cues directly, for the whole video.
 const DB_NAME = "fol-cache";
 const DB_VERSION = 1;
 const MAX_VIDEOS = 300; // oldest transcripts (and their translations) are removed beyond this

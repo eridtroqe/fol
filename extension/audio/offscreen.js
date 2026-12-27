@@ -2,12 +2,13 @@
 // between videos. Everything here runs on this computer: audio never leaves it.
 //
 // Two ways in:
-//  - FOL_VIDEO_PROCESS: a whole video before it plays. The full audio file is
-//    downloaded and decoded, transcribed in ~25 s windows with timestamps, and
-//    translated; the timed subtitles are saved (cache.js) and sent to the tab.
-//    Videos whose audio file can't be downloaded (YouTube, ...) are listened to
-//    by the tab instead (fast listening, audio/capture.js), which sends the
-//    audio here in pieces (FOL_SCAN_*).
+//  - FOL_VIDEO_PROCESS: a video of fixed length, in parts of up to 28 s. Each part
+//    is transcribed with timestamps, translated, saved (cache.js) and sent to
+//    the tab at once (FOL_VIDEO_PART), starting with the part being watched, so
+//    the video can play while the rest is still being made. The audio file is
+//    downloaded; videos without one (YouTube, ...) are listened to by the tab
+//    instead (fast listening, audio/capture.js), one block at a time, whenever
+//    this page asks for more (FOL_VIDEO_NEED_AUDIO -> FOL_SCAN_AUDIO).
 //  - FOL_ASR_RUN: live mode, one short chunk of captured audio at a time, for
 //    videos that can't be listened to in advance (live streams, protected video).
 //
@@ -236,17 +237,21 @@ async function detectLanguage(asr, audio, allowed) {
 
 const clean = (s) => String(s || "").replace(/\s+/g, " ").trim();
 
-async function runChunk({ audio, targetLanguage, sourceLanguage, speechModel, languages, tabId }) {
+async function transcribeChunk({ audio, sourceLanguage, speechModel, languages, tabId }) {
   const allowed = languages && languages.length ? languages : DEFAULT_LANGUAGES;
   const auto = !speechModel || speechModel === "auto";
   let src = sourceLanguage;
   if (!src) src = await detectLanguage(await getAsr(auto ? "base" : speechModel, tabId), audio, allowed);
   const asr = await getAsr(auto ? (AUTO_LARGE.has(src) ? "turbo" : "base") : speechModel, tabId);
-  const tgt = targetLanguage || "en";
   const text = clean((await asr(audio, { language: src, task: "transcribe" })).text);
-  if (!text || src === tgt) return { text, sourceLanguage: src, engine: "whisper" };
-  const iso = WHISPER_TO_ISO[src] || src;
-  return { text: await translateText(text, iso, tgt, tabId), original: text, sourceLanguage: src, engine: "whisper+translate" };
+  return { text, sourceLanguage: src, engine: "whisper" };
+}
+
+async function translateChunk(r, { targetLanguage, tabId }) {
+  const tgt = targetLanguage || "en";
+  if (!r.text || r.sourceLanguage === tgt) return r;
+  const iso = WHISPER_TO_ISO[r.sourceLanguage] || r.sourceLanguage;
+  return { ...r, text: await translateText(r.text, iso, tgt, tabId), original: r.text, engine: "whisper+translate" };
 }
 
 function decodePcm(base64) {
@@ -259,9 +264,9 @@ function decodePcm(base64) {
   return out;
 }
 
-// ---- whole-video mode
+// ---- videos of fixed length, part by part
 const RATE = 16000;
-const jobs = new Map(); // jobId -> { cancelled, audio: { parts, resolve, reject, timer } }
+const jobs = new Map(); // jobId -> job, see newJob()
 
 function notify(msg) {
   chrome.runtime.sendMessage(msg).catch(() => {});
@@ -286,43 +291,70 @@ function rmsOf(a, from = 0, to = a.length) {
   return Math.sqrt(s / Math.max(1, to - from));
 }
 
-// Cut the audio into windows of at most 28 s (Whisper reads 30 s at a time),
-// each ending at the quietest moment between 18 and 28 s so words aren't split.
-function splitWindows(audio) {
-  const MAX = 28 * RATE, MIN = 18 * RATE, FRAME = Math.round(0.2 * RATE);
+// The middle of the quietest 0.2 s between two samples: a good place to cut.
+function quietestMoment(audio, from, to) {
+  const FRAME = Math.round(0.2 * RATE);
+  let cut = to, quietest = Infinity;
+  for (let f = from; f + FRAME <= to; f += FRAME / 2) {
+    const e = rmsOf(audio, f, f + FRAME);
+    if (e < quietest) { quietest = e; cut = f + FRAME / 2; }
+  }
+  return cut;
+}
+
+// Cut samples start..stop into windows of at most 28 s (Whisper reads 30 s at a
+// time), each ending at the quietest moment between 18 and 28 s so words aren't split.
+function splitWindows(audio, start, stop) {
+  const MAX = 28 * RATE, MIN = 18 * RATE;
   const out = [];
-  let start = 0;
-  while (start < audio.length) {
-    if (audio.length - start <= MAX) { out.push([start, audio.length]); break; }
-    let cut = start + MAX, quietest = Infinity;
-    for (let f = start + MIN; f + FRAME <= start + MAX; f += FRAME / 2) {
-      const e = rmsOf(audio, f, f + FRAME);
-      if (e < quietest) { quietest = e; cut = f + FRAME / 2; }
-    }
+  while (stop - start > MAX) {
+    const cut = quietestMoment(audio, start + MIN, start + MAX);
     out.push([start, cut]);
     start = cut;
   }
+  out.push([start, stop]);
   return out;
+}
+
+// Parts of the video (seconds) still to transcribe, with their audio.
+// `audio` starts at `offset` seconds into the video and has the sound of from..to.
+// The last part ends exactly at `to`, even when the audio is a little shorter.
+function partsToTranscribe(audio, offset, from, to) {
+  const sample = (t) => Math.max(0, Math.min(audio.length, Math.round((t - offset) * RATE)));
+  const windows = splitWindows(audio, sample(from), sample(to));
+  return windows.map(([a, b], i) => ({
+    start: i ? offset + a / RATE : from,
+    end: i < windows.length - 1 ? offset + b / RATE : to,
+    audio: audio.subarray(a, b),
+    audioStart: offset + a / RATE
+  }));
+}
+
+// The stretches of 0..end that no part covers yet.
+const GAP_TOLERANCE = 0.5; // a video's length can differ slightly between visits
+function gapsIn(parts, end) {
+  const gaps = [];
+  let t = 0;
+  for (const p of [...parts].sort((a, b) => a.start - b.start)) {
+    if (p.start - t > GAP_TOLERANCE) gaps.push([t, p.start]);
+    t = Math.max(t, p.end);
+  }
+  if (end - t > GAP_TOLERANCE) gaps.push([t, end]);
+  return gaps;
 }
 
 const NOISE = /^[\s.,!?♪*()\[\]-]*$|^\(?(music|applause|laughter|silence|musica|muzikë)\)?\.?$|^(thank you|thanks for watching|grazie per la visione)[.!]*$/i;
 
-// Run Whisper over the windows and collect timed segments.
-async function whisperWindows(asr, audio, windows, language, task, job, progress) {
+// Run Whisper over one part and collect its timed segments.
+async function whisperPart(asr, part, language) {
   const segments = [];
-  for (let i = 0; i < windows.length; i++) {
-    if (job.cancelled) throw new Error("cancelled");
-    const [a, b] = windows[i];
-    progress(i / windows.length);
-    const r = await asr(audio.subarray(a, b), { language, task, return_timestamps: true });
-    const offset = a / RATE, windowEnd = b / RATE;
-    for (const c of r.chunks || [{ timestamp: [0, null], text: r.text }]) {
-      const text = clean(c.text);
-      if (!text || NOISE.test(text)) continue;
-      const start = offset + (c.timestamp[0] ?? 0);
-      const end = Math.min(windowEnd, c.timestamp[1] != null ? offset + c.timestamp[1] : windowEnd);
-      segments.push({ start, end: Math.max(end, start + 0.5), text });
-    }
+  const r = await asr(part.audio, { language, task: "transcribe", return_timestamps: true });
+  for (const c of r.chunks || [{ timestamp: [0, null], text: r.text }]) {
+    const text = clean(c.text);
+    if (!text || NOISE.test(text)) continue;
+    const start = part.audioStart + (c.timestamp[0] ?? 0);
+    const end = Math.min(part.end, c.timestamp[1] != null ? part.audioStart + c.timestamp[1] : part.end);
+    segments.push({ start, end: Math.max(end, start + 0.5), text });
   }
   return segments;
 }
@@ -338,140 +370,171 @@ function toCues(segments, texts) {
   }).filter((c) => c.text);
 }
 
-// A video seen for the first time: transcribe it window by window (on the GPU
-// when there is one) while translating each finished window's sentences (on the
-// CPU) at the same time.
-async function transcribeAndTranslate(audio, msg, job, progress) {
-  const { languages, speechModel, tabId, targetLanguage: tgt } = msg;
-  const allowed = languages && languages.length ? languages : DEFAULT_LANGUAGES;
-  const auto = !speechModel || speechModel === "auto";
-  const windows = splitWindows(audio).filter(([a, b]) => rmsOf(audio, a, b) > 0.004);
-  if (!windows.length) return { transcript: { language: null, segments: [] }, cues: [] };
-
-  // The translator takes a while to load the first time; start it now.
-  preloadTranslators(null, tgt, tabId);
-
-  // Spoken language: from the loudest of the first three windows.
-  const probe = windows.slice(0, 3).reduce((best, w) => (rmsOf(audio, ...w) > rmsOf(audio, ...best) ? w : best));
-  progress("finding the spoken language", 0);
-  const language = await detectLanguage(await getAsr(auto ? "base" : speechModel, tabId), audio.subarray(...probe), allowed);
-  const src = WHISPER_TO_ISO[language] || language;
-  const asr = await getAsr(auto ? (AUTO_LARGE.has(language) ? "turbo" : "base") : speechModel, tabId);
-  preloadTranslators(src, tgt, tabId);
-
-  const segments = [], texts = [];
-  let translated = 0;
-  let chain = Promise.resolve();
-  const report = (stage, windowsDone) => {
-    const total = Math.max(1, segments.length);
-    progress(stage, 0.6 * (windowsDone / windows.length) + 0.4 * (translated / total) * (windowsDone / windows.length));
+// The models are not safe to run concurrently, so each kind has its own queue:
+// Whisper (on the GPU when there is one) and the translators (on the CPU) can
+// work side by side. Jobs queue one part at a time, so several tabs take turns.
+function makeQueue() {
+  let last = Promise.resolve();
+  return (fn) => {
+    const run = last.then(fn, fn);
+    last = run.catch(() => {});
+    return run;
   };
-  for (let i = 0; i < windows.length; i++) {
-    if (job.cancelled) throw new Error("cancelled");
-    report("transcribing and translating", i);
-    const segs = await whisperWindows(asr, audio, [windows[i]], language, "transcribe", job, () => {});
-    const first = segments.length;
-    segments.push(...segs);
-    if (src !== tgt) {
-      chain = chain.then(async () => {
-        for (let k = first; k < first + segs.length; k++) {
-          if (job.cancelled) throw new Error("cancelled");
-          texts[k] = await translateText(segments[k].text, src, tgt, tabId);
-          translated++;
-        }
-      });
-      chain.catch(() => {}); // awaited below; avoid an unhandled rejection meanwhile
-    }
-  }
-  const transcript = { language, segments, duration: audio.length / RATE };
+}
+const onSpeech = makeQueue();
+const onTranslator = makeQueue();
 
-  let cues;
-  if (src === tgt) {
-    cues = toCues(segments, segments.map((x) => x.text));
-  } else {
-    const timer = setInterval(() => report("translating", windows.length), 1000);
-    try { await chain; } finally { clearInterval(timer); }
-    cues = toCues(segments, texts);
-  }
-  return { transcript, cues };
+// A job lives while its tab watches the video. The tab says so every few seconds
+// (FOL_VIDEO_ALIVE, with the position being watched); without that (tab closed,
+// page gone) the job stops. Background tabs may only get to say it once a minute.
+const ALIVE_LIMIT_MS = 150000;
+function newJob(msg) {
+  const job = { id: msg.jobId, tabId: msg.tabId, position: msg.position || 0, cancelled: false, heard: null, timer: null };
+  job.cancel = () => {
+    job.cancelled = true;
+    if (job.heard) job.heard.reject(new Error("cancelled"));
+  };
+  job.poke = () => {
+    clearTimeout(job.timer);
+    job.timer = setTimeout(job.cancel, ALIVE_LIMIT_MS);
+  };
+  job.check = () => { if (job.cancelled) throw new Error("cancelled"); };
+  job.poke();
+  return job;
 }
 
-// Audio recorded by the tab (fast listening, audio/capture.js) arrives in
-// pieces: FOL_SCAN_AUDIO { jobId, offset (seconds), pcm }, then FOL_SCAN_END
-// { jobId, duration }. FOL_SCAN_ALIVE is sent every few seconds while the tab
-// is still listening; without it (tab closed, page gone) the job gives up.
-const SCAN_SILENCE_LIMIT_MS = 30000;
-function receiveAudio(job) {
+// Ask the tab to listen to another block of the video, and wait for it:
+// FOL_SCAN_AUDIO { jobId, from, to, last, pcm } (seconds). It may take a while:
+// the tab only listens once the viewer has caught up with what is translated.
+function hearMore(job) {
   return new Promise((resolve, reject) => {
-    job.audio = { parts: [], resolve, reject, timer: null };
-    job.audio.poke = () => {
-      clearTimeout(job.audio.timer);
-      job.audio.timer = setTimeout(() => reject(new Error("the page stopped sending the video's audio")), SCAN_SILENCE_LIMIT_MS);
-    };
-    job.audio.poke();
-  }).finally(() => clearTimeout(job.audio && job.audio.timer));
+    job.check();
+    job.heard = { resolve, reject };
+    notify({ type: "FOL_VIDEO_NEED_AUDIO", tabId: job.tabId, jobId: job.id });
+  }).finally(() => (job.heard = null));
 }
 
-async function processVideo(msg) {
-  const { tabId, jobId, key, url, targetLanguage, speechModel } = msg;
-  const job = jobs.get(jobId);
+// The block's parts. Unless it runs up to the end (or to something already
+// translated), it stops at a pause in its last 8 s, so no sentence is cut; the
+// next block starts from there.
+function partsOfBlock({ from, to, last, audio }) {
+  if (!last) to = from + quietestMoment(audio, Math.max(0, audio.length - 8 * RATE), audio.length) / RATE;
+  return partsToTranscribe(audio, from, from, to);
+}
+
+// The next part to work on: the one being watched, else the first one after it,
+// else (everything from there on is done) the first one before it.
+function takeNext(todo, position) {
+  todo.sort((a, b) => a.start - b.start);
+  const i = todo.findIndex((p) => p.end > position);
+  return todo.splice(Math.max(0, i), 1)[0];
+}
+
+const isSilent = (part) => rmsOf(part.audio) <= 0.004;
+
+async function processVideo(msg, job) {
+  const { tabId, jobId, key, url, targetLanguage: tgt, speechModel, languages, duration } = msg;
   const tKey = key + "|" + (speechModel || "auto");
-  const trKey = tKey + "|" + targetLanguage;
-  const progress = (stage, frac) => notify({ type: "FOL_VIDEO_PROGRESS", tabId, jobId, stage, pct: Math.round(frac * 100) });
-  const done = (cues, sourceLanguage, cached) => notify({ type: "FOL_VIDEO_DONE", tabId, jobId, key, cues, sourceLanguage, cached });
+  const trKey = tKey + "|" + tgt;
+  const auto = !speechModel || speechModel === "auto";
+  const allowed = languages && languages.length ? languages : DEFAULT_LANGUAGES;
+  // Only the part being watched is worth reporting on; others are made ahead.
+  const progress = (stage, part) => {
+    if (!part || (part.start <= job.position && part.end > job.position)) notify({ type: "FOL_VIDEO_PROGRESS", tabId, jobId, stage });
+  };
+  const send = (parts, cached) => notify({ type: "FOL_VIDEO_PART", tabId, jobId, parts, cached });
+  const done = (cached) => notify({ type: "FOL_VIDEO_DONE", tabId, jobId, cached });
 
-  // 1. Already translated into this language.
-  const saved = await cacheGet("translations", trKey);
-  if (saved && saved.cues) return done(saved.cues, saved.sourceLanguage, "translation");
+  // 1. What is already translated into this language, from an earlier visit.
+  const savedTranslation = await cacheGet("translations", trKey);
+  const translated = savedParts(savedTranslation, "cues", duration);
+  if (translated.length) send(translated, "translation");
+  if (!gapsIn(translated, duration).length) return done("translation");
 
-  // 2. Transcribed before (e.g. in another language): only translate.
-  const transcript = await cacheGet("transcripts", tKey);
-  if (transcript) {
-    return serial(async () => {
-      const src = WHISPER_TO_ISO[transcript.language] || transcript.language;
-      const texts = [];
-      for (let i = 0; i < transcript.segments.length; i++) {
-        if (job.cancelled) throw new Error("cancelled");
-        progress("translating", i / transcript.segments.length);
-        texts.push(await translateText(transcript.segments[i].text, src, targetLanguage, tabId));
-      }
-      const cues = toCues(transcript.segments, texts);
-      await cachePut("translations", trKey, { cues, sourceLanguage: transcript.language });
-      done(cues, transcript.language, "transcript");
-    });
-  }
+  // 2. What is already transcribed (e.g. for another language): only translate.
+  const savedTranscript = await cacheGet("transcripts", tKey);
+  const transcript = { language: savedTranscript ? savedTranscript.language : null, parts: savedParts(savedTranscript, "segments", duration) };
+  const missing = gapsIn(translated, duration);
+  const todo = transcript.parts.filter((p) => missing.some(([a, b]) => p.start < b - 0.1 && p.end > a + 0.1));
+  const cached = gapsIn(transcript.parts, duration).length ? "" : "transcript";
 
-  // 3. New video. Without an audio file, the tab listens to the video and
-  //    sends what it heard (outside the queue, so other tabs aren't held up).
-  let audio = null;
-  if (!url) {
-    const heard = receiveAudio(job);
+  // 3. The rest needs the video's audio.
+  let asr = null, speechFound = transcript.parts.some((p) => p.segments.length);
+  if (!cached) {
     // Load the models meanwhile.
-    preloadTranslators(null, targetLanguage, tabId);
-    getAsr(!speechModel || speechModel === "auto" ? "base" : speechModel, tabId).catch(() => {});
-    notify({ type: "FOL_VIDEO_NEED_AUDIO", tabId, jobId });
-    audio = await heard;
-  }
-  return serial(async () => {
-    if (job.cancelled) throw new Error("cancelled");
-    if (!audio) {
-      progress("getting the audio", 0);
-      audio = await decodeAudioFile(url);
+    preloadTranslators(null, tgt, tabId);
+    getAsr(auto ? "base" : speechModel, tabId).catch(() => {});
+    if (url) {
+      progress("getting the audio");
+      const audio = await decodeAudioFile(url);
+      for (const [from, to] of gapsIn(transcript.parts, duration)) todo.push(...partsToTranscribe(audio, 0, from, to));
     }
-    const result = await transcribeAndTranslate(audio, msg, job, progress);
-    await cachePut("transcripts", tKey, result.transcript);
-    await cachePut("translations", trKey, { cues: result.cues, sourceLanguage: result.transcript.language });
-    cachePrune();
-    done(result.cues, result.transcript.language, "");
-  });
+  }
+
+  // Spoken language: from the loudest of the next three parts. Until some speech
+  // has been understood (the video may start with music), look again each time.
+  async function findLanguage(part) {
+    const next = [part, ...todo.filter((p) => p.audio && p.start > part.start).slice(0, 2)];
+    const probe = next.reduce((best, p) => (rmsOf(p.audio) > rmsOf(best.audio) ? p : best));
+    progress("finding the spoken language", part);
+    transcript.language = await detectLanguage(await getAsr(auto ? "base" : speechModel, tabId), probe.audio, allowed);
+    preloadTranslators(WHISPER_TO_ISO[transcript.language] || transcript.language, tgt, tabId);
+    asr = null;
+  }
+
+  async function transcribe(part) {
+    job.check();
+    if (isSilent(part)) return [];
+    if (!speechFound) await findLanguage(part);
+    asr ??= await getAsr(auto ? (AUTO_LARGE.has(transcript.language) ? "turbo" : "base") : speechModel, tabId);
+    job.check();
+    progress("writing down what is said", part);
+    const segments = await whisperPart(asr, part, transcript.language);
+    if (segments.length) speechFound = true;
+    return segments;
+  }
+
+  async function translate({ start, end, segments }, language) {
+    const src = WHISPER_TO_ISO[language] || language;
+    const texts = [];
+    progress("translating", { start, end });
+    for (const s of segments) {
+      job.check();
+      texts.push(await translateText(s.text, src, tgt, tabId));
+    }
+    const part = { start, end, cues: toCues(segments, texts) };
+    translated.push(part);
+    send([part], cached);
+    await cachePut("translations", trKey, { parts: translated, sourceLanguage: language });
+  }
+
+  // While one part is being translated, the next one is already transcribed.
+  let translating = Promise.resolve();
+  for (;;) {
+    job.check();
+    if (!todo.length) {
+      await translating;
+      if (!gapsIn(transcript.parts, duration).length) break;
+      todo.push(...partsOfBlock(await hearMore(job)));
+    }
+    let part = takeNext(todo, job.position);
+    if (!part.segments) {
+      part = { start: part.start, end: part.end, segments: await onSpeech(() => transcribe(part)) };
+      transcript.parts.push(part);
+      await cachePut("transcripts", tKey, transcript);
+    }
+    await translating;
+    const language = transcript.language;
+    translating = onTranslator(() => translate(part, language));
+    translating.catch(() => {}); // awaited above; avoid an unhandled rejection meanwhile
+  }
+  done(cached);
 }
 
-// One chunk at a time: the models are not safe to run concurrently.
-let queue = Promise.resolve();
-function serial(fn) {
-  const run = queue.then(fn, fn);
-  queue = run.catch(() => {});
-  return run;
+// Saved work as parts. Entries saved by earlier versions hold the whole video.
+function savedParts(saved, field, duration) {
+  if (!saved) return [];
+  return saved.parts || [{ start: 0, end: duration, [field]: saved[field] || [] }];
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -486,42 +549,39 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg.type === "FOL_VIDEO_PROCESS") {
-    jobs.set(msg.jobId, { cancelled: false });
+    const job = newJob(msg);
+    jobs.set(job.id, job);
     sendResponse({ ok: true });
-    processVideo(msg)
+    processVideo(msg, job)
       .catch((e) => {
-        if (String(e && e.message) === "cancelled") return;
+        if (job.cancelled) return;
         console.error("fol: video translation failed", e);
         notify({ type: "FOL_VIDEO_FAILED", tabId: msg.tabId, jobId: msg.jobId, error: String((e && e.message) || e) });
       })
-      .finally(() => jobs.delete(msg.jobId));
+      .finally(() => {
+        clearTimeout(job.timer);
+        jobs.delete(job.id);
+        cachePrune();
+      });
     return;
   }
   if (msg.type === "FOL_VIDEO_CANCEL") {
-    const job = jobs.get(msg.jobId);
-    if (job) {
-      job.cancelled = true;
-      if (job.audio) job.audio.reject(new Error("cancelled"));
-    }
+    // One job, or all jobs of a closed tab.
+    for (const job of jobs.values()) if (job.id === msg.jobId || (msg.tabId != null && job.tabId === msg.tabId)) job.cancel();
     return;
   }
-  if (msg.type === "FOL_SCAN_ALIVE" || msg.type === "FOL_SCAN_AUDIO" || msg.type === "FOL_SCAN_END") {
+  if (msg.type === "FOL_VIDEO_ALIVE" || msg.type === "FOL_SCAN_AUDIO") {
     const job = jobs.get(msg.jobId);
-    if (!job || !job.audio) { sendResponse({ ok: false, error: "no such job" }); return; }
-    job.audio.poke();
-    if (msg.type === "FOL_SCAN_AUDIO") job.audio.parts.push([msg.offset, decodePcm(msg.pcm)]);
-    if (msg.type === "FOL_SCAN_END") {
-      const audio = new Float32Array(Math.ceil(msg.duration * RATE));
-      for (const [offset, pcm] of job.audio.parts) audio.set(pcm.subarray(0, Math.max(0, audio.length - Math.round(offset * RATE))), Math.round(offset * RATE));
-      job.audio.parts = [];
-      job.audio.resolve(audio);
-    }
+    if (!job || job.cancelled) { sendResponse({ ok: false, error: "no such job" }); return; }
+    job.poke();
+    if (msg.position != null) job.position = msg.position;
+    if (msg.type === "FOL_SCAN_AUDIO" && job.heard) job.heard.resolve({ from: msg.from, to: msg.to, last: msg.last, audio: decodePcm(msg.pcm) });
     sendResponse({ ok: true });
     return;
   }
   if (msg.type === "FOL_ASR_RUN") {
     const t0 = performance.now();
-    serial(() => runChunk({ ...msg, audio: decodePcm(msg.audio) })).then(
+    onSpeech(() => transcribeChunk({ ...msg, audio: decodePcm(msg.audio) })).then((r) => onTranslator(() => translateChunk(r, msg))).then(
       (r) => sendResponse({ ok: true, ...r, device, threads: env.backends.onnx.wasm.numThreads, isolated: self.crossOriginIsolated, ms: Math.round(performance.now() - t0) }),
       (e) => {
         console.error("fol: speech engine error", e);

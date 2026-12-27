@@ -81,17 +81,27 @@
   }
 
   // ---- Audio translation
-  // Pressing the button pauses the video and translates its whole audio first
+  // Pressing the button pauses the video while its next part is translated
   // (audio/offscreen.js, all on this computer), then resumes where it was with
-  // subtitles timed to the video. Results are cached per video and language,
-  // so rewinding, replaying or coming back later reuses them.
+  // subtitles timed to the video. The rest is translated while the video plays;
+  // the video only waits again if the viewer gets ahead of the translation, e.g.
+  // by seeking. Parts are saved per video and language, so rewinding, replaying
+  // or coming back later reuses them.
   // The audio comes from the video's audio file when fol can find it (Facebook).
   // Otherwise (YouTube, ...) fol listens to the video itself: it plays it muted
-  // at 4× behind a curtain and records the sound (audio/capture.js). Only when
-  // that's impossible (live streams, protected video) does fol fall back to
-  // live mode, translating as the video plays.
+  // at 4× behind a curtain and records the sound (audio/capture.js). The video
+  // can't be watched meanwhile, so fol listens to about a minute at a time, each
+  // time the viewer reaches the end of what is translated. Only when that's
+  // impossible (live streams, protected video) does fol fall back to live mode,
+  // translating as the video plays.
   //
-  // entry.mode: "idle" | "preparing" | "ready" (timed subtitles) | "live"
+  // entry.mode: "idle" | "preparing" (the video waits) | "ready" (timed
+  // subtitles; later parts may still be in the making) | "live"
+  const LEAD_SECONDS = 5; // translated ahead of the viewer before the video (re)starts
+  const LISTEN_SECONDS = 60; // listen to this much at a time (about 16 s of waiting)...
+  const LISTEN_EXTRA = 20; // ...or up to this much more if that finishes the video
+  const SETTLE_MS = 700; // don't start listening while the viewer is still seeking
+  const GAP_TOLERANCE = 0.5; // same as in audio/offscreen.js
 
   function buttonLabel(entry) {
     if (entry && entry.mode === "preparing") return "✕ Cancel";
@@ -159,7 +169,11 @@
   // fol itself is listening to it).
   function hold(entry) {
     const v = entry.video;
-    entry.holdHandler = () => { if (entry.mode === "preparing" && !entry.listening) v.pause(); };
+    entry.holdHandler = () => {
+      if (entry.mode !== "preparing" || entry.listening) return;
+      entry.wasPlaying = entry.playWhenReady = true; // the viewer pressed play: do it once ready
+      v.pause();
+    };
     v.addEventListener("play", entry.holdHandler);
     v.addEventListener("playing", entry.holdHandler);
     v.pause();
@@ -175,63 +189,199 @@
   async function prepare(entry) {
     const v = entry.video;
     entry.wasPlaying = !v.paused;
+    entry.playWhenReady = true;
     entry.resumeAt = v.currentTime;
     entry.jobId = null;
+    entry.parts = []; // translated so far: { start, end, cues }, in order
+    entry.cues = [];
+    entry.complete = false;
+    entry.canListen = false;
+    entry.cuesLanguage = settings.targetLanguage;
     setMode(entry, "preparing");
-    hold(entry);
-    show(entry, "fol: preparing the translation…", "status");
     if (adShowing(entry)) {
       show(entry, "fol: waiting for the ad to finish…", "status");
       await waitForAd(entry);
       if (entry.mode !== "preparing") return;
       entry.resumeAt = 0;
     }
+    hold(entry);
+    show(entry, "fol: preparing the translation…", "status");
     if (!Number.isFinite(v.duration)) {
-      // A live stream: there is no "whole video" to translate first.
+      // A live stream: there are no later parts to translate ahead.
       release(entry);
       setMode(entry, "idle");
       if (entry.wasPlaying) v.play().catch(() => {});
       startLive(entry, "fol: this is a live video, translating as it plays.");
       return;
     }
+    startTicking(entry);
+    startJob(entry);
+  }
+
+  // Hand the video to the speech engine. It sends back the parts saved earlier
+  // and then makes the missing ones, starting with the one being watched.
+  async function startJob(entry) {
+    const v = entry.video;
+    // Made here, so that no early message from the engine is missed.
+    const jobId = (entry.jobId = Date.now() * 1000 + Math.floor(Math.random() * 1000));
+    entry.canListen = false;
+    delete entry.overlay.dataset.folComplete;
     const r = await chrome.runtime
       .sendMessage({
         type: "FOL_VIDEO_PREPARE",
+        jobId,
         platform,
         src: v.currentSrc || v.src || "",
         pageVideoId: pageVideoId(entry),
         // Names the video when the URL doesn't (e.g. a feed): page + length.
         pageKey: location.host + location.pathname + location.search + "#" + Math.round(v.duration),
-        duration: v.duration
+        duration: v.duration,
+        position: position(entry)
       })
       .catch((e) => ({ ok: false, error: e.message }));
-    if (entry.mode !== "preparing") return; // cancelled meanwhile
-    if (!r || !r.ok) {
-      release(entry);
-      setMode(entry, "idle");
-      if (entry.wasPlaying) v.play().catch(() => {});
-      startLive(entry, "fol: " + ((r && r.error) || "speech engine not reachable") + ". Translating as it plays instead.");
-      return;
-    }
-    entry.jobId = r.jobId;
-    entry.videoKey = r.key;
+    if (entry.jobId !== jobId) return void cancelJob(jobId); // stopped meanwhile
+    if (!r || !r.ok) return onVideoFailed(entry, { error: (r && r.error) || "speech engine not reachable" });
+    if (entry.complete) return;
+    let missed = 0;
+    clearInterval(entry.aliveTimer);
+    entry.aliveTimer = setInterval(async () => {
+      if (await tellPosition(entry)) missed = 0;
+      // The engine lost the job (e.g. it was restarted): hand it over again.
+      // Everything translated so far is saved.
+      else if (++missed >= 2 && entry.jobId === jobId && !entry.complete && !entry.listening) startJob(entry);
+    }, 5000);
+  }
+
+  const cancelJob = (jobId) => chrome.runtime.sendMessage({ type: "FOL_VIDEO_CANCEL", jobId }).catch(() => {});
+
+  // Where the viewer is (while fol listens, the video itself is somewhere else).
+  const position = (entry) => (entry.mode === "preparing" ? entry.resumeAt : entry.video.currentTime);
+
+  // Tells the engine that the video is still being watched, and where.
+  async function tellPosition(entry) {
+    if (!entry.jobId) return false;
+    const r = await chrome.runtime
+      .sendMessage({ target: "offscreen", type: "FOL_VIDEO_ALIVE", jobId: entry.jobId, position: position(entry) })
+      .catch(() => null);
+    return !!(r && r.ok);
   }
 
   function waitForAd(entry) {
     return new Promise((resolve) => {
-      const check = () => (!adShowing(entry) || entry.mode !== "preparing" ? resolve() : setTimeout(check, 300));
+      const check = () => {
+        if (!adShowing(entry) || entry.mode !== "preparing") return resolve();
+        if (entry.video.paused) entry.video.play().catch(() => {}); // a paused ad never ends
+        setTimeout(check, 300);
+      };
       check();
     });
   }
 
-  // No audio file: listen to the video (muted, 4×, behind a curtain) and send
-  // the recording to the speech engine.
+  // How far the translation reaches from time t without a gap (t itself if
+  // there's none yet).
+  function translatedUntil(entry, t) {
+    for (const p of entry.parts) if (p.start <= t + GAP_TOLERANCE && p.end > t) t = p.end;
+    return t;
+  }
+
+  function enoughToPlay(entry) {
+    if (entry.complete) return true;
+    const t = entry.resumeAt, left = entry.video.duration - t - GAP_TOLERANCE;
+    return translatedUntil(entry, t) - t >= Math.min(LEAD_SECONDS, left);
+  }
+
+  // Runs all the time while a video is being translated: shows the subtitle for
+  // the current moment, makes the video wait when the viewer gets ahead of the
+  // translation, and lets it go on when there's enough.
+  function tick(entry) {
+    const v = entry.video;
+    if (entry.mode === "ready") {
+      if (adShowing(entry)) return;
+      const t = v.currentTime;
+      if (!entry.complete && translatedUntil(entry, t) - t < 0.3 * Math.max(1, v.playbackRate) && v.duration - t > GAP_TOLERANCE) waitForMore(entry);
+      else renderCue(entry);
+    } else if (entry.mode === "preparing" && !entry.listening) {
+      if (enoughToPlay(entry)) resume(entry);
+      else if (entry.canListen && performance.now() - (entry.movedAt || 0) > SETTLE_MS) listen(entry);
+    }
+  }
+
+  function startTicking(entry) {
+    stopTicking(entry);
+    const v = entry.video;
+    entry.tick = () => tick(entry);
+    entry.onSeeking = () => {
+      if (entry.listening) return;
+      entry.movedAt = performance.now();
+      if (entry.mode === "preparing") entry.resumeAt = v.currentTime;
+      if (!entry.complete) tellPosition(entry);
+      tick(entry);
+    };
+    for (const ev of ["timeupdate", "seeked", "play"]) v.addEventListener(ev, entry.tick);
+    v.addEventListener("seeking", entry.onSeeking);
+    entry.tickTimer = setInterval(entry.tick, 150); // timeupdate alone fires only ~4 times a second
+  }
+
+  function stopTicking(entry) {
+    if (!entry.tick) return;
+    for (const ev of ["timeupdate", "seeked", "play"]) entry.video.removeEventListener(ev, entry.tick);
+    entry.video.removeEventListener("seeking", entry.onSeeking);
+    clearInterval(entry.tickTimer);
+    entry.tick = null;
+  }
+
+  function waitForMore(entry) {
+    const v = entry.video;
+    entry.wasPlaying = entry.playWhenReady = !v.paused;
+    entry.resumeAt = v.currentTime;
+    setMode(entry, "preparing");
+    hold(entry);
+    show(entry, "fol: translating the next part…", "status");
+    tellPosition(entry);
+  }
+
+  function resume(entry) {
+    const v = entry.video;
+    if (entry.cuesLanguage !== settings.targetLanguage) {
+      // The language was changed while the video was waiting.
+      const { wasPlaying } = entry;
+      endJob(entry);
+      release(entry);
+      prepare(entry);
+      entry.wasPlaying = wasPlaying;
+      return;
+    }
+    release(entry);
+    setMode(entry, "ready");
+    if (Math.abs(v.currentTime - entry.resumeAt) > 0.3) v.currentTime = entry.resumeAt;
+    if (entry.complete && !entry.cues.length) show(entry, "fol: no speech found in this video.", "status", 4);
+    else show(entry, "", "status");
+    entry.shownCue = null;
+    renderCue(entry);
+    if (entry.playWhenReady) v.play().catch(() => show(entry, "fol: translation ready, press play.", "status", 4));
+  }
+
+  // The next block to listen to: the untranslated stretch the viewer is in, if
+  // it's short enough, or else the first minute of it from where they are.
+  function blockToHear(entry) {
+    const t = translatedUntil(entry, entry.resumeAt);
+    const gapStart = Math.max(0, ...entry.parts.map((p) => p.end).filter((e) => e <= t));
+    const gapEnd = Math.min(entry.video.duration, ...entry.parts.map((p) => p.start).filter((s) => s > t));
+    const max = LISTEN_SECONDS + LISTEN_EXTRA;
+    const from = gapEnd - gapStart <= max || t - gapStart < 10 ? gapStart : t - 1;
+    const last = gapEnd - from <= max;
+    return { from, to: last ? gapEnd : from + LISTEN_SECONDS, last };
+  }
+
+  // No audio file: listen to the next block of the video (muted, 4×, behind a
+  // curtain) and send the recording to the speech engine.
   async function listen(entry) {
     const v = entry.video, jobId = entry.jobId;
-    const toEngine = (msg) => chrome.runtime.sendMessage({ target: "offscreen", jobId, ...msg });
-    const alive = setInterval(() => toEngine({ type: "FOL_SCAN_ALIVE" }).catch(() => {}), 5000);
     const stillWanted = () => entry.mode === "preparing" && entry.jobId === jobId;
+    const block = blockToHear(entry);
+    entry.canListen = false; // until the engine asks again
     entry.listening = true;
+    entry.listenPct = 0;
     entry.overlay.classList.add("fol-listening");
     try {
       let audio = null;
@@ -240,9 +390,11 @@
           show(entry, "fol: waiting for the ad to finish…", "status");
           await waitForAd(entry);
         }
-        if (!stillWanted()) return;
+        if (!stillWanted()) throw new Error("cancelled");
         try {
           audio = await FolFastListen.listen(v, {
+            from: block.from,
+            to: block.to,
             cancelled: () => !stillWanted() || adShowing(entry),
             onProgress: (f) => {
               entry.listenPct = Math.round(f * 100);
@@ -254,17 +406,13 @@
           if (!stillWanted() || !adShowing(entry) || attempt >= 2) throw e;
         }
       }
-      entry.listening = false;
-      entry.overlay.classList.remove("fol-listening");
-      if (!stillWanted()) return;
+      if (!stillWanted()) throw new Error("cancelled");
       v.currentTime = entry.resumeAt; // show the user's spot while the translation is made
-      show(entry, "fol: listened to the whole video, now translating…", "status");
-      const R = FolFastListen.RATE, PIECE = 30 * R;
-      for (let i = 0; i < audio.length; i += PIECE) {
-        const r = await toEngine({ type: "FOL_SCAN_AUDIO", offset: i / R, pcm: FolFastListen.toBase64Pcm16(audio.subarray(i, i + PIECE)) });
-        if (!r || !r.ok) throw new Error((r && r.error) || "the speech engine stopped");
-      }
-      await toEngine({ type: "FOL_SCAN_END", duration: audio.length / R });
+      show(entry, "fol: now translating what it heard…", "status");
+      const r = await chrome.runtime.sendMessage({
+        target: "offscreen", type: "FOL_SCAN_AUDIO", jobId, ...block, pcm: FolFastListen.toBase64Pcm16(audio)
+      });
+      if (!r || !r.ok) throw new Error((r && r.error) || "the speech engine stopped");
     } catch (e) {
       if (entry.cancelledWhileListening) {
         // The user pressed Cancel: back to where they were.
@@ -274,24 +422,30 @@
         return;
       }
       if (!stillWanted()) return;
-      chrome.runtime.sendMessage({ type: "FOL_VIDEO_CANCEL", jobId }).catch(() => {});
       v.currentTime = entry.resumeAt;
       onVideoFailed(entry, { error: e.message });
     } finally {
-      clearInterval(alive);
       entry.listening = false;
       entry.overlay.classList.remove("fol-listening");
     }
   }
 
   function showListening(entry) {
-    const lines = [`fol: listening to the video with the sound off… ${entry.listenPct || 0}%`, "The video starts when the translation is ready."];
+    const lines = [`fol: listening ahead with the sound off… ${entry.listenPct || 0}%`, "The video goes on when this part is translated."];
     if (entry.downloadNote) lines.push(entry.downloadNote);
     show(entry, lines.join("\n"), "status");
   }
 
+  // Forget the engine's job, if any.
+  function endJob(entry) {
+    if (entry.jobId && !entry.complete) cancelJob(entry.jobId);
+    entry.jobId = null;
+    clearInterval(entry.aliveTimer);
+    stopTicking(entry);
+  }
+
   function cancelPrepare(entry, { newVideo = false } = {}) {
-    if (entry.jobId) chrome.runtime.sendMessage({ type: "FOL_VIDEO_CANCEL", jobId: entry.jobId }).catch(() => {});
+    endJob(entry);
     release(entry);
     setMode(entry, "idle");
     show(entry, "", "status");
@@ -300,56 +454,44 @@
     else if (entry.wasPlaying && !newVideo) entry.video.play().catch(() => {});
   }
 
-  function onVideoDone(entry, msg) {
-    const v = entry.video;
-    entry.cues = msg.cues || [];
-    entry.cuesLanguage = settings.targetLanguage;
+  function onVideoPart(entry, msg) {
     entry.overlay.dataset.folCached = msg.cached || "";
-    release(entry);
-    setMode(entry, "ready");
-    if (Math.abs(v.currentTime - entry.resumeAt) > 0.3) v.currentTime = entry.resumeAt;
-    if (!entry.cues.length) show(entry, "fol: no speech found in this video.", "status", 4);
-    else show(entry, "", "status");
-    startCues(entry);
-    v.play().catch(() => show(entry, "fol: translation ready, press play.", "status", 4));
+    entry.parts = [...entry.parts.filter((p) => !msg.parts.some((q) => q.start === p.start)), ...msg.parts].sort((a, b) => a.start - b.start);
+    entry.cues = entry.parts.flatMap((p) => p.cues);
+    tick(entry);
+  }
+
+  function onVideoDone(entry, msg) {
+    entry.overlay.dataset.folCached = msg.cached || "";
+    entry.complete = true;
+    entry.overlay.dataset.folComplete = "true";
+    clearInterval(entry.aliveTimer);
+    tick(entry);
   }
 
   function onVideoFailed(entry, msg) {
+    const waiting = entry.mode === "preparing";
+    endJob(entry);
     release(entry);
     setMode(entry, "idle");
-    if (entry.wasPlaying) entry.video.play().catch(() => {});
-    startLive(entry, "fol: couldn't translate the whole video first (" + msg.error + "), translating as it plays instead.");
+    if (waiting && entry.wasPlaying) entry.video.play().catch(() => {});
+    startLive(entry, "fol: couldn't translate ahead (" + msg.error + "), translating as it plays instead.");
   }
 
   // Timed subtitles: show the cue for the current playback position. Seeking,
   // rewinding and replaying just look up a different cue.
-  function startCues(entry) {
-    const v = entry.video;
-    entry.cueIndex = -2;
-    entry.render = () => {
-      if (entry.mode !== "ready") return;
-      const t = v.currentTime, cues = entry.cues;
-      let lo = 0, hi = cues.length - 1, i = -1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (cues[mid].start <= t) { i = mid; lo = mid + 1; } else hi = mid - 1;
-      }
-      const index = i >= 0 && t < cues[i].end ? i : -1;
-      if (index === entry.cueIndex) return;
-      entry.cueIndex = index;
-      if (index >= 0) show(entry, cues[index].text, "text");
-      else if (entry.overlay.querySelector(".fol-subtitles").dataset.lang) show(entry, "", "text");
-    };
-    for (const ev of ["timeupdate", "seeking", "seeked", "play"]) v.addEventListener(ev, entry.render);
-    entry.renderTimer = setInterval(entry.render, 150); // timeupdate alone fires only ~4 times a second
-    entry.render();
-  }
-
-  function stopCues(entry) {
-    if (!entry.render) return;
-    for (const ev of ["timeupdate", "seeking", "seeked", "play"]) entry.video.removeEventListener(ev, entry.render);
-    clearInterval(entry.renderTimer);
-    entry.render = null;
+  function renderCue(entry) {
+    const t = entry.video.currentTime, cues = entry.cues;
+    let lo = 0, hi = cues.length - 1, i = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (cues[mid].start <= t) { i = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    const cue = i >= 0 && t < cues[i].end ? cues[i] : null;
+    if (cue === entry.shownCue) return;
+    entry.shownCue = cue;
+    if (cue) show(entry, cue.text, "text");
+    else if (entry.overlay.querySelector(".fol-subtitles").dataset.lang) show(entry, "", "text");
   }
 
   function startLive(entry, note) {
@@ -367,15 +509,14 @@
   }
 
   function stopTranslation(entry, opts) {
-    if (entry.mode === "preparing") cancelPrepare(entry, opts);
+    if (entry.mode === "preparing") return cancelPrepare(entry, opts);
     if (entry.session) { entry.session.stop(); entry.session = null; }
-    stopCues(entry);
-    release(entry);
+    endJob(entry);
     setMode(entry, "idle");
     show(entry, "", "status");
   }
 
-  const entryForJob = (jobId) => [...tracked.values()].find((e) => e.jobId === jobId && e.mode === "preparing");
+  const entryForJob = (jobId) => [...tracked.values()].find((e) => e.jobId === jobId);
 
   chrome.runtime.onMessage.addListener((msg) => {
     if (!msg) return;
@@ -388,11 +529,16 @@
         } else if (entry.mode === "preparing" || (entry.mode === "live" && entry.session && !entry.session.gotResult)) show(entry, msg.text, "status");
       }
     } else if (msg.type === "FOL_VIDEO_NEED_AUDIO") {
+      // The engine is done with what it has. tick() listens to the next block
+      // once the viewer needs it.
       const entry = entryForJob(msg.jobId);
-      if (entry) listen(entry);
+      if (entry) { entry.canListen = true; tick(entry); }
     } else if (msg.type === "FOL_VIDEO_PROGRESS") {
       const entry = entryForJob(msg.jobId);
-      if (entry) show(entry, `fol: ${msg.stage}… ${msg.pct}% (the video starts when the translation is ready)`, "status");
+      if (entry && entry.mode === "preparing" && !entry.listening) show(entry, `fol: ${msg.stage}…`, "status");
+    } else if (msg.type === "FOL_VIDEO_PART") {
+      const entry = entryForJob(msg.jobId);
+      if (entry) onVideoPart(entry, msg);
     } else if (msg.type === "FOL_VIDEO_DONE") {
       const entry = entryForJob(msg.jobId);
       if (entry) onVideoDone(entry, msg);
@@ -477,7 +623,7 @@
       entry.overlay.hidden = !settings.enabled;
       if (!settings.enabled) stopTranslation(entry);
       else if (entry.mode === "ready" && entry.cuesLanguage !== settings.targetLanguage) {
-        // New language: translate again (the transcript is cached, so this is quick).
+        // New language: translate again (what was said so far is saved, so this is quick).
         stopTranslation(entry);
         prepare(entry);
       }

@@ -195,7 +195,8 @@
   // correction off and record what it plays. That recording is the same sound
   // squeezed in time, so it can be laid back onto the video's own timeline
   // exactly. Whisper understands it as well as normal-speed audio (tested: 8×
-  // starts losing words). A 1-minute video takes about 16 seconds.
+  // starts losing words). A minute of video takes about 16 seconds, so longer
+  // videos are listened to one block at a time (src/content.js).
   //
   // Timing: every recorded buffer is noted with the wall-clock time and the
   // video's position. currentTime follows what reaches the speakers, so a buffer
@@ -204,6 +205,7 @@
   // also covers speed changes and pauses for buffering.
   const LISTEN_RATE = 4;
   const WARMUP_SECONDS = 1; // the first second at normal speed while the audio path starts
+                            // (before the block, when it doesn't begin at 0)
 
   const until = (test, ms, what) => new Promise((resolve, reject) => {
     const t0 = performance.now();
@@ -215,7 +217,8 @@
     check();
   });
 
-  // Returns the video's speech as 16 kHz mono samples on the video's timeline.
+  // Returns the sound of the video between opts.from and opts.to (seconds; the
+  // whole video by default) as 16 kHz mono samples on the video's timeline.
   // opts.onProgress(fraction), opts.cancelled() -> true to stop.
   async function fastListen(video, opts = {}) {
     const v = video;
@@ -224,6 +227,8 @@
     const duration = v.duration;
     if (!Number.isFinite(duration) || duration <= 0) throw new Error("this video has no fixed length");
     if (typeof v.captureStream !== "function") throw new Error("this browser can't read the video's audio");
+    const from = opts.from || 0, to = Math.min(opts.to ?? duration, duration);
+    const startAt = Math.max(0, from - WARMUP_SECONDS);
 
     const saved = { muted: v.muted, rate: v.playbackRate, pitch: v.preservesPitch, loop: v.loop };
     const ctx = new AudioContext();
@@ -242,13 +247,15 @@
     };
 
     let stream = null, source = null;
-    const stopAt = duration - 0.3; // stop just before the end: players start the next video on "ended"
+    const stopAt = Math.min(to, duration - 0.3); // stop just before the end: players start the next video on "ended"
     try {
       v.pause();
-      if (v.currentTime > 0.05) {
-        v.currentTime = 0;
-        await until(() => !v.seeking, 10000, "the video didn't go back to the start");
+      if (Math.abs(v.currentTime - startAt) > 0.05) {
+        v.currentTime = startAt;
+        await until(() => !v.seeking, 10000, "the video didn't go to the part to listen to");
       }
+      // Forget what was noted before the video got there.
+      chunks.length = marks.length = total = 0;
       v.loop = false;
       v.muted = true;
       v.preservesPitch = false;
@@ -264,12 +271,12 @@
         const tick = () => {
           if (cancelled()) return reject(new Error("cancelled"));
           const t = v.currentTime, now = performance.now();
-          if (t >= WARMUP_SECONDS && v.playbackRate !== LISTEN_RATE) v.playbackRate = LISTEN_RATE; // also if the player resets it
+          if (t >= startAt + WARMUP_SECONDS && v.playbackRate !== LISTEN_RATE) v.playbackRate = LISTEN_RATE; // also if the player resets it
           if (!v.muted) v.muted = true;
           if (v.paused && !v.ended && t < stopAt) v.play().catch(() => {});
           if (t > lastTime + 0.01) { lastTime = t; lastMove = now; }
           else if (now - lastMove > 20000) return reject(new Error("the video stopped loading"));
-          onProgress(Math.min(1, t / duration));
+          onProgress(Math.max(0, Math.min(1, (t - from) / (to - from))));
           if (t >= stopAt || v.ended) return resolve();
           setTimeout(tick, 50);
         };
@@ -299,11 +306,11 @@
     const recorded = new Float32Array(total);
     let o = 0;
     for (const c of chunks) { recorded.set(c, o); o += c.length; }
-    const end = Math.min(duration, timed[timed.length - 1][1]);
-    const out = new Float32Array(Math.max(0, Math.ceil(end * RATE)));
+    const end = Math.min(to, timed[timed.length - 1][1]);
+    const out = new Float32Array(Math.max(0, Math.ceil((end - from) * RATE)));
     let k = 0;
     for (let i = 0; i < out.length; i++) {
-      const t = i / RATE;
+      const t = from + i / RATE;
       while (k < timed.length - 2 && timed[k + 1][1] < t) k++;
       const [n0, t0] = timed[k], [n1, t1] = timed[k + 1] || timed[k];
       const x = t1 > t0 ? n0 + (n1 - n0) * (t - t0) / (t1 - t0) : n0;

@@ -87,11 +87,12 @@
   // the video only waits again if the viewer gets ahead of the translation, e.g.
   // by seeking. Parts are saved per video and language, so rewinding, replaying
   // or coming back later reuses them.
-  // The audio comes from the video's audio file when fol can find it (Facebook).
-  // On YouTube, a video with captions (in a language fol knows) needs no audio:
-  // the captions are translated, which is quick. Without them, fol takes the
-  // audio YouTube's player has already downloaded, a little ahead of the viewer
-  // (audio/youtube-tap.js), while the video plays. Where none of that works,
+  // A video with captions in a language fol knows (YouTube, Shorts, TikTok,
+  // Facebook, Instagram) needs no audio: the captions are translated, which is
+  // quick (audio/page-media.js). Otherwise the audio comes from the video's
+  // audio file when fol can find it (Facebook, Instagram), or from what the
+  // site's player has already downloaded, a little ahead of the viewer
+  // (YouTube, TikTok), while the video plays. Where none of that works,
   // fol listens to the video itself: it plays it muted at 4× behind a curtain
   // and records the sound (audio/capture.js). The video can't be watched
   // meanwhile, so fol listens to about a minute at a time, each time the viewer
@@ -217,8 +218,10 @@
     hold(entry);
     show(entry, "fol: preparing the translation…", "status");
     entry.captions = null;
-    if (platform === "youtube" && Number.isFinite(v.duration) && typeof FolYouTube === "object") {
-      entry.captions = await FolYouTube.captions(v, settings.targetLanguage, FOL_LANGUAGES.map((l) => l.code)).catch(() => null);
+    if (Number.isFinite(v.duration) && typeof FolPageMedia === "object") {
+      entry.captions = await FolPageMedia.captions(v, {
+        pageVideoId: pageVideoId(entry), targetLanguage: settings.targetLanguage, languages: FOL_LANGUAGES.map((l) => l.code)
+      }).catch(() => null);
       if (entry.mode !== "preparing") return;
       entry.overlay.dataset.folCaptions = entry.captions ? entry.captions.language + ":" + entry.captions.kind : "";
     }
@@ -427,11 +430,12 @@
     return { from, to: last ? gapEnd : from + LISTEN_SECONDS, last, gapEnd };
   }
 
-  // YouTube: send the engine the audio the player has already downloaded from
-  // where the translation ends, without touching the video. Tried about once a
-  // second while the engine waits for audio; the player downloads more as the
-  // video plays.
-  const canTap = (entry) => platform === "youtube" && typeof FolYouTube === "object" && !entry.tapFailed && !entry.tapping &&
+  // No audio file: send the engine the audio the site's player has already
+  // downloaded from where the translation ends, without touching the video.
+  // Tried about once a second while the engine waits for audio; the player
+  // downloads more as the video plays. (Only players that buffer on the page
+  // itself, with a blob: address: YouTube, TikTok.)
+  const canTap = (entry) => typeof FolPageMedia === "object" && /^blob:/.test(entry.video.src) && !entry.tapFailed && !entry.tapping &&
     performance.now() - (entry.tapAt || 0) > 1000;
 
   async function hearFromPlayer(entry) {
@@ -440,15 +444,16 @@
     entry.tapping = true;
     entry.tapAt = performance.now();
     try {
-      const heard = await FolYouTube.audio(entry.video, block.from, Math.min(block.gapEnd, block.from + TAP_MAX_SECONDS), TAP_MIN_SECONDS);
+      const heard = await FolPageMedia.audio(entry.video, block.from, Math.min(block.gapEnd, block.from + TAP_MAX_SECONDS), TAP_MIN_SECONDS,
+        Math.max(block.from, position(entry)));
       if (!heard || entry.jobId !== jobId || !entry.canListen) return;
       const last = heard.to >= block.gapEnd - 1; // all of it (the audio may end a little before the video)
-      if (!last && heard.to - block.from < TAP_MIN_SECONDS) return;
+      if (!last && heard.to - heard.from < TAP_MIN_SECONDS) return;
       entry.canListen = false; // until the engine asks again
       entry.tapMissSince = 0;
       const r = await chrome.runtime
         .sendMessage({
-          target: "offscreen", type: "FOL_SCAN_AUDIO", jobId, from: block.from, to: last ? block.gapEnd : heard.to, last,
+          target: "offscreen", type: "FOL_SCAN_AUDIO", jobId, from: heard.from, to: last ? block.gapEnd : heard.to, last,
           pcm: FolFastListen.toBase64Pcm16(heard.audio)
         })
         .catch((e) => ({ ok: false, error: e.message }));

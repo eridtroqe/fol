@@ -21,15 +21,20 @@ the user's native language.
   video later shows it at once, even if you stopped halfway.
   - fol needs the video's sound first. On Facebook it downloads the audio
     track the player streams.
-  - On YouTube, a video with captions in English, Italian or Albanian (made by
-    hand, or YouTube's automatic ones) needs no sound at all: fol has the
-    player fetch the whole caption track and translates that, which takes a
-    few seconds for the whole video. Hand-made captions in your language come
-    first, then those in the language spoken. Without captions, fol keeps a
-    copy of the audio YouTube's player has already downloaded, a little ahead
-    of you (`audio/youtube-page.js`), and translates it while the video plays,
+  - A video with captions in English, Italian or Albanian (made by hand, or
+    the site's automatic ones) needs no sound at all: fol translates the
+    captions, which takes a few seconds for the whole video. On YouTube
+    (Shorts too) fol has the player fetch the whole caption track; TikTok,
+    Facebook and Instagram list each video's caption files (WebVTT, SRT) in
+    the data the page loads, and fol reads the file from there. Hand-made
+    captions in your language come first, then those in the language spoken
+    (on an auto-dubbed YouTube video, the language of the audio playing).
+  - Without captions, on YouTube and TikTok fol keeps a copy of the audio the
+    site's player has already downloaded, a little ahead of you (WebM or MP4
+    pieces, `audio/page-helper.js`), and translates it while the video plays,
     so the video doesn't stop; it only waits a few seconds when you jump past
-    what YouTube has downloaded.
+    what the player has downloaded. Facebook and Instagram buffer in a worker
+    fol can't see, but there fol downloads the video's whole audio file.
   - Where neither works (and on other sites when no audio file is found),
     fol **listens to the video itself**:
     it plays it muted at 4× behind a curtain and records the sound, then puts
@@ -96,7 +101,10 @@ reload; that fol can listen to a video with no audio file, muted at 4×, with
 subtitles timed like with the file; that a long video starts before all of it
 is translated, waits when you get ahead and keeps what was done; that a video
 watched faster than it can be translated stops at most once; that models are
-downloaded ahead, with no video open; and live mode
+downloaded ahead, with no video open; that captions a site lists (TikTok-style
+WebVTT, Facebook-style SRT) are used instead of the audio; that a player
+streaming MP4 pieces through Media Source is translated from what it has
+downloaded, without the curtain, even after a seek; and live mode
 for a video with no fixed length. Needs ffmpeg and openssl).
 The audio test downloads the models the first time. To run part of it:
 `node extension/audio/test/run.mjs sq en,it` (spoken languages, then targets), or
@@ -114,8 +122,8 @@ extension/
   fonts/               Atkinson Hyperlegible Bold (SIL Open Font License, OFL.txt)
   src/languages.js     language list and default settings (shared)
   audio/capture.js     reads a video's audio: fast listening (muted, 4×) and live mode
-  audio/youtube-page.js  runs inside YouTube's page: keeps the audio its player downloaded, fetches captions
-  audio/youtube-tap.js   asks youtube-page.js for those, decodes the audio for the speech engine
+  audio/page-helper.js runs inside the site's page: keeps the audio its player downloaded, finds captions
+  audio/page-media.js  asks page-helper.js for those, reads captions, decodes the audio for the speech engine
   audio/offscreen.*    hidden page that runs Whisper and the offline translators
   audio/cache.js       saved transcripts and translations (IndexedDB)
   src/models.js        words for the model download's progress (settings, popup, videos)

@@ -17,16 +17,21 @@
 // listened to about a minute at a time when there's no audio file. A video
 // watched faster than this computer translates waits once, long enough to play
 // to the end without stopping again. And the models are downloaded ahead.
+// Sites' own captions are used instead of the audio when a video has some
+// (TikTok-style WebVTT, Facebook-style SRT, listed in the page's data), and a
+// player that buffers through Media Source in MP4 pieces (like TikTok) is
+// translated from what it has downloaded, without the curtain.
 //
 // Needs ffmpeg, openssl and Playwright's Chromium. The first run downloads the
 // models (Whisper base ~210 MB, large-v3-turbo ~570 MB for Albanian speech,
 // offline translators ~140 MB per direction) into a reused profile in the temp folder.
 // Run: node extension/audio/test/run.mjs [spoken] [targets] [sections]   e.g.  it,sq en
-// Sections: download, short, reload, nosource, live, longfile, longlisten, fast, slow (default: all).
+// Sections: download, short, reload, nosource, live, longfile, longlisten, fast, slow,
+// captions, mse (default: all).
 // To run sections side by side, give each its own copy of the profile folder
 // (with the downloaded models) in FOL_TEST_PROFILE.
 import { createRequire } from "node:module";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import https from "node:https";
 import os from "node:os";
@@ -47,7 +52,7 @@ const LANGS = ["en", "it", "sq"];
 const spoken = (process.argv[2] || LANGS.join(",")).split(",");
 const targets = (process.argv[3] || LANGS.join(",")).split(",");
 
-const sections = (process.argv[4] || "download,short,reload,nosource,live,longfile,longlisten,fast,slow").split(",");
+const sections = (process.argv[4] || "download,short,reload,nosource,live,longfile,longlisten,fast,slow,captions,mse").split(",");
 const REPEATS = 14; // how often the clip is repeated in the long videos
 
 // Words that should show up when the clip's meaning is rendered in each language.
@@ -69,7 +74,7 @@ for (const lang of spoken) {
   media[lang] = { audio, video, duration };
 }
 
-if (sections.some((s) => s.startsWith("long") || s === "fast" || s === "slow")) {
+if (sections.some((s) => s.startsWith("long") || s === "fast" || s === "slow" || s === "mse")) {
   const lang = spoken[0], audio = path.join(work, "long.ogg"), video = path.join(work, "long.webm");
   execFileSync("ffmpeg", ["-loglevel", "error", "-stream_loop", String(REPEATS - 1), "-i", path.join(here, "fixtures", lang + ".ogg"), "-c:a", "libopus", audio]);
   execFileSync("ffmpeg", ["-loglevel", "error", "-i", audio, "-f", "lavfi", "-i", "testsrc=size=360x640:rate=5",
@@ -77,6 +82,43 @@ if (sections.some((s) => s.startsWith("long") || s === "fast" || s === "slow")) 
   const duration = Number(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", video]).toString());
   media.long = media.fast = { audio, video, duration };
 }
+
+// The long video again, as a player like TikTok's streams it: fragmented MP4
+// pieces of 2 s (picture and sound together) for Media Source. VP9 and Opus,
+// since this Chromium has no H.264/AAC; fol's MP4 reading is the same.
+const hls = path.join(work, "hls");
+let hlsDurations = [];
+if (sections.includes("mse")) {
+  fs.mkdirSync(hls);
+  execFileSync("ffmpeg", ["-loglevel", "error", "-i", media.long.audio, "-f", "lavfi", "-i", "testsrc=size=360x640:rate=5",
+    "-map", "1:v", "-map", "0:a", "-shortest", "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-g", "10", "-b:v", "100k",
+    "-c:a", "libopus", "-f", "hls", "-hls_segment_type", "fmp4", "-hls_time", "2", "-hls_playlist_type", "vod",
+    "-hls_fmp4_init_filename", "init.mp4", "-hls_segment_filename", path.join(hls, "seg%d.m4s"), path.join(hls, "list.m3u8")]);
+  hlsDurations = [...fs.readFileSync(path.join(hls, "list.m3u8"), "utf8").matchAll(/#EXTINF:([\d.]+)/g)].map((m) => Number(m[1]));
+}
+
+// Captions for the clips, as a site would list them: the two sentences, timed
+// by the pause between them.
+const SENTENCES = {
+  en: ["Good morning everyone, today we talk about the new bridge in the city.", "The bridge will open next week and it will be free for everyone."],
+  it: ["Buongiorno a tutti, oggi parliamo del nuovo ponte della città.", "Il ponte sarà aperto la prossima settimana e sarà gratuito per tutti."],
+  sq: ["Mirëmëngjes të gjithëve, sot flasim për urën e re të qytetit.", "Ura do të hapet javën e ardhshme dhe do të jetë falas për të gjithë."]
+};
+const captionTimes = {};
+for (const lang of spoken) {
+  const out = spawnSync("ffmpeg", ["-hide_banner", "-i", media[lang].audio, "-af", "silencedetect=noise=-35dB:d=0.3", "-f", "null", "-"], { encoding: "utf8" }).stderr;
+  const starts = [...out.matchAll(/silence_start: ([\d.]+)/g)].map((m) => Number(m[1]));
+  const ends = [...out.matchAll(/silence_end: ([\d.]+)/g)].map((m) => Number(m[1]));
+  const firstEnd = starts.find((t) => t > 1) ?? media[lang].duration / 2;
+  const secondStart = ends.find((t) => t > firstEnd) ?? firstEnd + 0.5;
+  const secondEnd = starts.find((t) => t > secondStart) ?? media[lang].duration;
+  captionTimes[lang] = [[0.2, firstEnd], [secondStart, secondEnd]];
+}
+const stamp = (t, sep) => new Date(t * 1000).toISOString().slice(11, 23).replace(".", sep);
+const captionFile = (lang, format) => {
+  const cues = captionTimes[lang].map(([a, b], i) => `${format === "srt" ? i + 1 + "\n" : ""}${stamp(a, format === "srt" ? "," : ".")} --> ${stamp(b, format === "srt" ? "," : ".")}\n${SENTENCES[lang][i]}`);
+  return (format === "vtt" ? "WEBVTT\n\n" : "") + cues.join("\n\n") + "\n";
+};
 
 const cors = { "access-control-allow-origin": "*", "cross-origin-resource-policy": "cross-origin" };
 
@@ -87,6 +129,16 @@ execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days
   "-keyout", path.join(work, "key.pem"), "-out", path.join(work, "cert.pem")], { stdio: "ignore" });
 let cdnHits = 0;
 const cdn = https.createServer({ key: fs.readFileSync(path.join(work, "key.pem")), cert: fs.readFileSync(path.join(work, "cert.pem")) }, (req, res) => {
+  const hlsFile = req.url.match(/^\/hls\/([\w.]+)$/);
+  if (hlsFile && fs.existsSync(path.join(hls, hlsFile[1]))) {
+    res.writeHead(200, { ...cors, "content-type": "video/mp4" });
+    return res.end(fs.readFileSync(path.join(hls, hlsFile[1])));
+  }
+  const caption = req.url.match(/^\/caption-(\w+)\.(vtt|srt)$/);
+  if (caption && captionTimes[caption[1]]) {
+    res.writeHead(200, { ...cors, "content-type": "text/plain; charset=utf-8" });
+    return res.end(captionFile(caption[1], caption[2]));
+  }
   const file = req.url.match(/^\/(\w+)\.webm/);
   if (file && media[file[1]]) {
     res.writeHead(200, { ...cors, "content-type": "video/webm" });
@@ -112,14 +164,71 @@ function page(kind, lang) {
   // kind "live": the picture and sound come from another playing video, so
   // there's no fixed length (like a live stream).
   const blobVideo = `fetch("${filesUrl}/${lang}.webm").then(r => r.blob()).then(b => { v.src = URL.createObjectURL(b); });`;
+  const dashAudio = VIDEO_IDS[lang] ? `fetch("https://video.test.fbcdn.net:${cdnPort}/o1/v/t2/f2/m412/audio-${lang}?efg=${encodeURIComponent(efg(lang))}&bytestart=0&byteend=999");` : "";
+  // kind "mse": the long video streamed like TikTok's player does (above).
+  // kind "tiktok": a blob: video whose captions (WebVTT) are listed in the
+  // page's data, like TikTok's. kind "fbcaptions": like "dash", plus captions
+  // (SRT) listed in the page's data, like Facebook's.
+  if (kind === "mse") return playerPage(msePlayer(), "browse-video");
+  if (kind === "tiktok") return playerPage(blobVideo, "browse-video",
+    `<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${JSON.stringify({ __DEFAULT_SCOPE__: { "webapp.video-detail": { itemInfo: { itemStruct: {
+      id: String(VIDEO_IDS[lang]), video: { duration: Math.round(media[lang].duration), subtitleInfos: [], claInfo: {
+        enableAutoCaption: true, originalLanguageInfo: { languageCode: lang },
+        captionInfos: [{ languageCode: lang, isAutoGen: true, isOriginalCaption: true, captionFormat: "webvtt", url: `${filesUrl}/caption-${lang}.vtt` }] } } } } } } })}</script>`);
+  if (kind === "fbcaptions") return playerPage(blobVideo + dashAudio, "1",
+    `<script type="application/json">${JSON.stringify({ require: [["ScheduledServerJS", "handle", null, [{ __bbox: { result: { data: { video: {
+      id: String(VIDEO_IDS[lang]), playable_duration_in_ms: Math.round(media[lang].duration * 1000),
+      video_available_captions_locales: [{ locale: { en: "en_US", it: "it_IT", sq: "sq_AL" }[lang], localized_creation_method: null, captions_url: `${filesUrl}/caption-${lang}.srt` }] } } } } }]]] })}</script>`);
   const script = kind === "file" ? `v.src = "${filesUrl}/${lang}.webm";`
-    : kind === "dash" ? blobVideo + `fetch("https://video.test.fbcdn.net:${cdnPort}/o1/v/t2/f2/m412/audio-${lang}?efg=${encodeURIComponent(efg(lang))}&bytestart=0&byteend=999");`
+    : kind === "dash" ? blobVideo + dashAudio
     : kind === "live" ? `const s = document.createElement("video"); s.crossOrigin = "anonymous"; s.style.cssText = "position:absolute;width:2px;height:2px;opacity:0"; document.body.append(s); s.src = "${filesUrl}/${lang}.webm"; s.muted = true; s.loop = true; s.play().then(() => { v.srcObject = s.captureStream(); }, (e) => console.log("source video: " + e.message));`
     : blobVideo;
-  return `<!doctype html><html><body style="margin:0;background:#111">
-    <div data-video-id="1" style="position:relative;width:360px;height:640px;margin:20px">
+  return playerPage(script, "1");
+}
+
+function playerPage(script, wrapper, data = "") {
+  const attr = wrapper === "1" ? 'data-video-id="1"' : `data-e2e="${wrapper}"`;
+  return `<!doctype html><html><head>${data}</head><body style="margin:0;background:#111">
+    <div ${attr} style="position:relative;width:360px;height:640px;margin:20px">
       <video id="v" width="360" height="640" playsinline></video>
     </div><script>const v = document.getElementById("v"); ${script}</script></body></html>`;
+}
+
+// A small Media Source player: the header, then 2 s pieces, about 30 s ahead
+// of the viewer; after a seek it starts again from the piece there.
+function msePlayer() {
+  return `const SEGS = ${JSON.stringify(hlsDurations)}, starts = [];
+    let total = 0;
+    for (const d of SEGS) { starts.push(total); total += d; }
+    const ms = new MediaSource();
+    v.src = URL.createObjectURL(ms);
+    ms.addEventListener("sourceopen", async () => {
+      if (ms.sourceBuffers.length) return;
+      ms.duration = total;
+      const sb = ms.addSourceBuffer('video/mp4; codecs="vp09.00.10.08, opus"');
+      const get = (f) => fetch("${filesUrl}/hls/" + f).then((r) => r.arrayBuffer());
+      const append = (buf) => new Promise((res, rej) => { sb.addEventListener("updateend", res, { once: true }); sb.addEventListener("error", rej, { once: true }); sb.appendBuffer(buf); });
+      const has = (t) => { for (let i = 0; i < sb.buffered.length; i++) if (sb.buffered.start(i) <= t && sb.buffered.end(i) > t) return true; return false; };
+      await append(await get("init.mp4"));
+      let next = 0, busy = false, gen = 0;
+      v.addEventListener("seeking", () => {
+        if (has(v.currentTime)) return;
+        gen++;
+        if (!sb.updating) sb.abort();
+        next = Math.max(0, starts.findIndex((s, i) => s + SEGS[i] > v.currentTime));
+      });
+      setInterval(async () => {
+        if (busy || sb.updating || next >= SEGS.length || starts[next] > v.currentTime + 30) return;
+        busy = true;
+        const g = gen, i = next;
+        try {
+          if (!has(starts[i] + SEGS[i] / 2)) { const buf = await get("seg" + i + ".m4s"); if (g === gen) await append(buf); }
+          if (g === gen) next = i + 1;
+        } catch (e) { console.log("player: " + e.message); }
+        busy = false;
+        if (next >= SEGS.length && !sb.updating && ms.readyState === "open") try { ms.endOfStream(); } catch {}
+      }, 100);
+    });`;
 }
 
 const profile = process.env.FOL_TEST_PROFILE || path.join(os.tmpdir(), "fol-audio-test-profile"); // reused: keeps downloaded models
@@ -137,6 +246,10 @@ const ctx = await chromium.launchPersistentContext(profile, {
     "--disable-features=LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessRespectPreflightResults"],
   viewport: { width: 420, height: 700 }
 });
+await ctx.route("https://www.tiktok.com/fol-test/**", (r) => {
+  const u = new URL(r.request().url());
+  return r.fulfill({ contentType: "text/html", body: page(u.searchParams.get("kind"), u.searchParams.get("lang")) });
+});
 await ctx.route("https://www.facebook.com/fol-test/**", (r) => {
   const u = new URL(r.request().url());
   return r.fulfill({ contentType: "text/html", body: page(u.pathname.split("/")[2], u.searchParams.get("lang")) });
@@ -153,14 +266,17 @@ const state = (p) => p.evaluate(() => {
   const v = document.getElementById("v"), o = document.querySelector(".fol-overlay"), s = document.querySelector(".fol-subtitles");
   return { mode: o.dataset.folMode || "idle", cached: o.dataset.folCached || "", complete: !!o.dataset.folComplete, text: s.textContent, status: s.classList.contains("fol-status"),
     lang: s.dataset.lang || "", t: v.currentTime, paused: v.paused, ended: v.ended,
-    listening: o.classList.contains("fol-listening"), muted: v.muted, rate: v.playbackRate };
+    listening: o.classList.contains("fol-listening"), muted: v.muted, rate: v.playbackRate,
+    tapped: +(o.dataset.folTapped || 0), captions: o.dataset.folCaptions || "" };
 });
 
 async function openPage(kind, source) {
   const p = await ctx.newPage();
   if (process.env.FOL_DEBUG) p.on("console", (m) => console.log("  console:", m.type(), m.text()));
   if (process.env.FOL_DEBUG) p.on("pageerror", (e) => console.log("  pageerror:", e.message));
-  await p.goto(`https://www.facebook.com/fol-test/${kind}?lang=${source}`);
+  // TikTok-like pages name the video in the address, like /@someone/video/ID.
+  await p.goto(kind === "mse" || kind === "tiktok" ? `https://www.tiktok.com/fol-test/video/${VIDEO_IDS[source]}?kind=${kind}&lang=${source}`
+    : `https://www.facebook.com/fol-test/${kind}?lang=${source}`);
   await p.waitForSelector(".fol-button", { timeout: 15000 });
   await p.waitForFunction(() => document.getElementById("v").readyState >= 2, null, { timeout: 15000 }).catch(async (e) => {
     console.log("  video did not load:", await p.evaluate(() => { const v = document.getElementById("v"); return JSON.stringify({ src: v.src, rs: v.readyState, ns: v.networkState, err: v.error && v.error.message }); }));
@@ -420,6 +536,73 @@ async function fasterThanTranslation(rate, partDelayMs = 0) {
   await p.close();
 }
 
+// A video whose captions the site lists: they're translated, no audio needed.
+async function captionsVideo(kind, source, target) {
+  const label = `captions ${kind} ${source}→${target}`;
+  await sw.evaluate((t) => chrome.storage.sync.set({ targetLanguage: t, speechModel: "auto" }), target);
+  const hits = cdnHits;
+  const p = await openPage(kind, source);
+  await p.evaluate(() => document.getElementById("v").play());
+  await p.waitForTimeout(800);
+  await p.click(".fol-button");
+  const s = await waitReady(p, label, 120000);
+  const how = kind === "tiktok" ? source + ":auto" : source + ":made";
+  check(s.mode === "ready" && s.captions === how && s.cached === "captions", `[${label}] uses the listed captions (${s.captions || "none"}, ready after ${s.secs.toFixed(1)}s)`);
+  check(!s.listened && cdnHits === hits, `[${label}] without listening to the video or downloading its audio`);
+  await seek(p, 0);
+  const seen = [];
+  for (let i = 0; i < 120; i++) {
+    const x = await state(p);
+    if (x.text && !x.status && !seen.some((y) => y.text === x.text)) {
+      seen.push(x);
+      console.log(`  [${label}] @${x.t.toFixed(1)}s ${x.lang}: ${x.text}`);
+    }
+    if (x.ended) break;
+    await p.waitForTimeout(150);
+  }
+  const all = seen.map((x) => x.text).join(" ").toLowerCase();
+  const found = EXPECT[target].filter((w) => all.includes(w));
+  check(seen.length === 2 && found.length > 0, `[${label}] both sentences shown in ${target.toUpperCase()} (${seen.length}; found: ${found.join(", ") || "none"})`);
+  const second = captionTimes[source][1][0];
+  check(seen.length === 2 && seen[1].t >= second - 0.3 && seen[1].t < second + 1, `[${label}] timed like the captions (2nd at ${seen[1]?.t.toFixed(1)}s, captions say ${second.toFixed(1)}s)`);
+  await p.close();
+}
+
+// A player that streams MP4 pieces through Media Source (like TikTok's), with no
+// audio file and no captions: fol translates what the player has downloaded,
+// while the video plays, without the curtain.
+async function mseVideo(target) {
+  const label = `mse ${spoken[0]}→${target}`;
+  const clip = media.long.duration / REPEATS;
+  await sw.evaluate((t) => chrome.storage.sync.set({ targetLanguage: t, speechModel: "auto" }), target);
+  const p = await openPage("mse", "long");
+  await p.evaluate(() => document.getElementById("v").play());
+  await p.waitForTimeout(1500);
+  await p.click(".fol-button");
+  let s = await waitReady(p, label, 300000);
+  check(s.mode === "ready" && !s.listened && s.tapped >= 1, `[${label}] starts after ${s.secs.toFixed(1)}s from the player's own audio (${s.tapped} piece(s)), no curtain`);
+  s = await nextSubtitle(p);
+  check(OPENING[target].test(s.text) && !s.paused, `[${label}] plays with subtitles (@${s.t.toFixed(1)}s ${s.text})`);
+  // Watch for a while: more is taken from the player as it downloads; no stops.
+  let waits = 0, prev = "ready";
+  const t0 = Date.now();
+  while (Date.now() - t0 < 40000) {
+    s = await state(p);
+    if (s.mode === "preparing" && prev === "ready") waits++;
+    prev = s.mode;
+    await p.waitForTimeout(200);
+  }
+  check(waits === 0 && s.tapped >= 2 && !s.listening, `[${label}] 40 s of watching without a stop (${waits} stop(s), ${s.tapped} pieces taken)`);
+  // Far ahead, past what the player has: a short wait, still no curtain.
+  const far = 11 * clip + 0.2;
+  await seek(p, far);
+  s = await waitReady(p, label, 120000);
+  const after = await nextSubtitle(p);
+  check(s.mode === "ready" && !s.listened && OPENING[target].test(after.text) && after.t >= far - 0.3 && after.t < far + 5,
+    `[${label}] seeking far ahead goes on after ${s.secs.toFixed(1)}s, timed right (@${after.t.toFixed(1)}s of ${far.toFixed(1)}s: ${after.text})`);
+  await p.close();
+}
+
 try {
   if (sections.includes("download")) await downloadAhead();
   if (sections.includes("short")) for (const source of spoken) {
@@ -476,6 +659,13 @@ try {
   if (sections.includes("longlisten")) await longVideo("nosource", targets[0]);
   if (sections.includes("fast")) await fasterThanTranslation(8);
   if (sections.includes("slow")) await fasterThanTranslation(8, 4000);
+  if (sections.includes("captions")) {
+    // Captions in another language than the target, when there's a choice, so they're translated.
+    const other = (source) => targets.find((t) => t !== source) || targets[0];
+    await captionsVideo("tiktok", spoken[0], other(spoken[0]));
+    await captionsVideo("fbcaptions", spoken[spoken.length - 1], other(spoken[spoken.length - 1]));
+  }
+  if (sections.includes("mse")) await mseVideo(targets[0]);
 } catch (e) {
   console.error(e);
   failures++;

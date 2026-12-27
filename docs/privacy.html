@@ -60,7 +60,7 @@ footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--rule);color:v
 
 <h2>1. Audio translation stays on your device</h2>
 <p>When you press <strong>Translate</strong> on a video, fol downloads that video's audio from the same Facebook, Instagram or TikTok servers your page is already loading it from. It then transcribes and translates the audio with speech and translation models that run inside the extension. The audio is never uploaded anywhere.</p>
-<p>On YouTube, fol downloads nothing itself. If the video has captions, fol asks YouTube's player to load them, as if you had turned captions on for a moment, and translates their text on your computer. Otherwise fol uses the audio that YouTube's player has already downloaded to play the video. Neither the captions nor the audio are sent anywhere.</p>
+<p>If a video has captions, fol uses them instead of the audio. On YouTube it asks YouTube's player to load them, as if you had turned captions on for a moment. On TikTok, Facebook and Instagram it downloads the caption file the site lists for that video, from the same servers the site uses. On YouTube and TikTok, for a video without captions, fol uses the audio the site's player has already downloaded to play the video, so it downloads nothing itself. The captions and the audio are translated on your computer and are not sent anywhere.</p>
 <p>The models themselves are downloaded once from <a href="https://huggingface.co">Hugging Face</a>, right after you install fol (and when you choose another language), and cached by your browser. Like any download, Hugging Face can see your IP address and which model files were requested. No audio, text or information about the videos you watch is sent with those requests.</p>
 
 <h2>2. Caption translation may use Google</h2>
@@ -78,7 +78,7 @@ footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--rule);color:v
 
 <h2>4. Why fol asks for its permissions</h2>
 <ul>
-<li><strong>Access to Facebook, Instagram, TikTok and YouTube</strong>: to find videos on the page, show the Translate button and draw subtitles over the video. On YouTube, fol also runs a small script inside the page to read the captions and audio YouTube's player has loaded.</li>
+<li><strong>Access to Facebook, Instagram, TikTok and YouTube</strong>: to find videos on the page, show the Translate button and draw subtitles over the video. fol also runs a small script inside these pages to find a video's captions and to read the audio the site's player has loaded.</li>
 <li><strong>Access to Facebook and Instagram media servers</strong> (<code>fbcdn.net</code>, <code>cdninstagram.com</code>) and <strong>webRequest</strong>: these sites stream audio and video as separate files. fol notes the address of each video's audio file, so it can download the whole audio track when you press Translate.</li>
 <li><strong>Access to <code>translate.googleapis.com</code></strong>: the caption translation fallback described in section 2.</li>
 <li><strong>offscreen</strong>: runs the speech model in a hidden extension page, so it stays loaded between videos.</li>

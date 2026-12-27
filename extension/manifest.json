@@ -35,7 +35,7 @@
         "captions/sites.js",
         "captions/content.js",
         "audio/capture.js",
-        "audio/youtube-tap.js",
+        "audio/page-media.js",
         "src/content.js"
       ],
       "css": [
@@ -47,8 +47,8 @@
       "all_frames": false
     },
     {
-      "matches": ["https://www.youtube.com/*", "https://m.youtube.com/*"],
-      "js": ["audio/youtube-page.js"],
+      "matches": ["https://*.facebook.com/*", "https://*.instagram.com/*", "https://*.tiktok.com/*", "https://*.youtube.com/*"],
+      "js": ["audio/page-helper.js"],
       "world": "MAIN",
       "run_at": "document_start",
       "all_frames": false

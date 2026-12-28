@@ -35,7 +35,7 @@ const port = server.address().port;
 
 const ctx = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(os.tmpdir(), "fol-prof-")), {
   headless: false,
-  args: ["--headless=new", "--mute-audio", `--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, "--autoplay-policy=no-user-gesture-required"],
+  args: ["--headless=new", "--mute-audio", `--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, "--autoplay-policy=no-user-gesture-required", "--disable-features=HardwareMediaKeyHandling"],
   viewport: { width: 900, height: 800 },
 });
 let failures = 0;
@@ -69,6 +69,10 @@ try {
   check(![...seenA, ...seenB].some((t) => /Static title|likes/.test(t)), "static title / like count never picked up as captions");
   check([...seenB].some((t) => /^\[sq\] (Good morning|This is a track caption|See you soon)$/.test(t)), "text-track caption translated and shown over player B");
 
+  const sent = () => sw.evaluate(() => self.sent.splice(0));
+  const first = await sent();
+  check(first.length > 0 && ![...first, ...seenA, ...seenB].some((t) => /\d:\d\d/.test(t)), "the player's clock is not taken for a caption: " + JSON.stringify(first));
+
   // Overlay sits inside its video's box.
   const geo = await page.evaluate(() => {
     const v = document.getElementById("va").getBoundingClientRect();
@@ -78,6 +82,19 @@ try {
   });
   check(geo && geo.inside, "player A subtitle drawn inside the video");
   check(geo && geo.bottom <= geo.cap, "translated line sits above the original caption");
+
+  // While fol translates the speech, on this computer, the captions aren't sent anywhere.
+  const caption = (words) => page.evaluate((words) => { lines.splice(0, lines.length, ...words); }, words);
+  await page.evaluate(() => { document.getElementById("va").dataset.folAudio = "ready"; });
+  await caption(["Private one", "Private two", "Private three"]);
+  await page.waitForTimeout(4000);
+  const during = await sent();
+  check(!during.some((t) => /Private/.test(t)), "captions aren't sent while the speech is translated: " + JSON.stringify(during));
+  check(!(await overlays()).some((o) => !o.hidden && /Private|pasta|salt|kitchen|Hello/.test(o.text)), "and the caption overlay steps aside");
+  await page.evaluate(() => { document.getElementById("va").dataset.folAudio = "idle"; });
+  await caption(["Back again one", "Back again two"]);
+  await page.waitForTimeout(3000);
+  check((await sent()).some((t) => /Back again/.test(t)), "captions are translated again afterwards");
 
   // Hide original captions.
   await sw.evaluate(() => chrome.storage.sync.set({ hideOriginalCaptions: true }));
@@ -97,11 +114,14 @@ try {
 
   await page.screenshot({ path: path.join(os.tmpdir(), "fol-captions-test.png") });
 
-  // LibreTranslate is used when configured.
-  await sw.evaluate(() => chrome.storage.sync.set({ libreTranslateUrl: "https://lt.example.org/" }));
+  // With Google turned off, nothing is sent.
+  await sw.evaluate(() => chrome.storage.sync.set({ allowUnofficialGoogle: false }));
+  await caption(["Google off one", "Google off two"]);
+  await sent();
   await page.waitForTimeout(2500);
-  const lt = (await overlays()).filter((o) => !o.hidden).map((o) => o.text);
-  check(lt.length > 0 && lt.every((t) => t.startsWith("[lt:it] ")), "LibreTranslate used when libreTranslateUrl is set: " + JSON.stringify(lt));
+  const off = await sent();
+  check(off.length === 0, "nothing is sent when allowUnofficialGoogle is false: " + JSON.stringify(off));
+  await sw.evaluate(() => chrome.storage.sync.remove("allowUnofficialGoogle"));
 
   // Empty input is handled without throwing.
   const rej = await sw.evaluate(() => new Promise((r) => {

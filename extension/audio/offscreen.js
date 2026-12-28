@@ -75,7 +75,6 @@ function pinned(id) {
   if (!revision) throw new Error("fol: no pinned revision for model " + id);
   return revision;
 }
-const WHISPER_TO_ISO = { jw: "jv", haw: "haw" };
 
 let device = null;
 let gpuHalf = false; // the GPU can compute in half precision (shader-f16)
@@ -96,6 +95,7 @@ function progressReporter(tabId, label) {
   const files = new Map();
   let last = -1;
   return (p) => {
+    stayOpen(); // (live mode waits for this without a job)
     if (p.status === "progress" && p.total) files.set(p.file, [p.loaded, p.total]);
     if (p.status !== "progress") return;
     let loaded = 0, total = 0;
@@ -231,7 +231,8 @@ function getTranslator(model, tabId) {
 // offline translator from each other language, unless Chrome's own on-device
 // translator already has that pair. Each missing model is loaded once, which
 // downloads and caches its files exactly as they'll be used later, and then let
-// go of: models only stay in memory while videos are being translated.
+// go of: models only stay in memory while videos are being translated (and a
+// while after, see stayOpen()).
 const downloading = new Map(); // model id -> promise, while it downloads
 let downloadRun = Promise.resolve();
 
@@ -338,6 +339,16 @@ function downloadModels(targetLanguage, speechModel) {
 // Nothing to do: the service worker may close this page to give back the memory.
 const isIdle = () => jobs.size === 0 && asrCache.size === 0 && mtCache.size === 0 && downloading.size === 0 && !vadModel;
 
+// The models take a lot of memory (the large one about 1 GB): this page closes
+// itself after a while with nothing to do. The service worker opens it again
+// for the next video.
+const IDLE_LIMIT_MS = 10 * 60000;
+let idleTimer = null;
+function stayOpen() {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => (jobs.size || downloading.size ? stayOpen() : window.close()), IDLE_LIMIT_MS);
+}
+
 // Which OPUS-MT models translate src -> tgt: direct, or through English.
 function opusRoute(src, tgt) {
   if (OPUS[src + ">" + tgt]) return [OPUS[src + ">" + tgt]];
@@ -437,8 +448,7 @@ async function transcribeChunk({ audio, sourceLanguage, speechModel, languages, 
 async function translateChunk(r, { targetLanguage, tabId }) {
   const tgt = targetLanguage || "en";
   if (!r.text || r.sourceLanguage === tgt) return r;
-  const iso = WHISPER_TO_ISO[r.sourceLanguage] || r.sourceLanguage;
-  return { ...r, text: await translateText(r.text, iso, tgt, tabId), original: r.text, engine: "whisper+translate" };
+  return { ...r, text: await translateText(r.text, r.sourceLanguage, tgt, tabId), original: r.text, engine: "whisper+translate" };
 }
 
 function decodePcm(base64) {
@@ -470,6 +480,22 @@ async function decodeAudioFile(url) {
     for (let i = 0; i < out.length; i++) out[i] += ch[i] / decoded.numberOfChannels;
   }
   return out;
+}
+
+// Audio files that may be this video's: the one whose sound is really as long.
+// (Sites give the length in whole seconds, and a feed loads many videos.)
+const soundLengths = new Map(); // audio url -> seconds
+async function closestSource(sources, duration) {
+  if (sources.length === 1) return sources[0];
+  const off = await Promise.all(sources.map(async ({ url }) => {
+    try {
+      if (!soundLengths.has(url)) soundLengths.set(url, (await decodeAudioFile(url)).length / RATE);
+      return Math.abs(soundLengths.get(url) - duration);
+    } catch {
+      return Infinity;
+    }
+  }));
+  return sources[off.indexOf(Math.min(...off))];
 }
 
 function rmsOf(a, from = 0, to = a.length) {
@@ -633,6 +659,7 @@ const isSilent = (part) => rmsOf(part.audio) <= 0.004;
 const VIEWER_LEAD = 5; // as LEAD_SECONDS in src/content.js
 
 async function processVideo(msg, job) {
+  if (msg.several) Object.assign(msg, await closestSource(msg.several, msg.duration));
   const { tabId, jobId, key, url, targetLanguage: tgt, speechModel, languages, duration, captions } = msg;
   // A video made ahead (the next reel) is only translated up to this point;
   // the rest, if any, once it is watched.
@@ -698,7 +725,7 @@ async function processVideo(msg, job) {
   async function findLanguage(part) {
     progress("finding the spoken language", part);
     transcript.language = lastSpoken = await detectLanguage(await getAsr(auto ? "base" : speechModel, tabId), part.audio, allowed);
-    preloadTranslators(WHISPER_TO_ISO[transcript.language] || transcript.language, tgt, tabId);
+    preloadTranslators(transcript.language, tgt, tabId);
     asr = null;
   }
 
@@ -735,12 +762,11 @@ async function processVideo(msg, job) {
   }
 
   async function translate({ start, end, segments }, language) {
-    const src = WHISPER_TO_ISO[language] || language;
     const texts = [];
     progress("translating", { start, end });
     for (const s of segments) {
       job.check();
-      texts.push(await translateText(s.text, src, tgt, tabId));
+      texts.push(await translateText(s.text, language, tgt, tabId));
     }
     if (msg.testPartDelayMs) await new Promise((r) => setTimeout(r, msg.testPartDelayMs));
     const part = { start, end, cues: toCues(segments, texts) };
@@ -800,6 +826,7 @@ function savedParts(saved, field, duration) {
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || msg.target !== "offscreen") return;
+  stayOpen();
   if (msg.type === "FOL_ASR_PREPARE") {
     // Start loading the offline translator in the background as well.
     preloadTranslators(null, msg.targetLanguage, msg.tabId);

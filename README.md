@@ -18,7 +18,8 @@ the user's native language.
   stopping again, instead of stopping every few seconds. Every
   finished part is saved on your computer (for the last 300 videos), so nothing
   is translated twice: rewinding, pressing the button again or reopening the
-  video later shows it at once, even if you stopped halfway.
+  video later shows it at once, even if you stopped halfway. (After a page
+  reload, only when the site gives the video an id or its audio file.)
   - fol needs the video's sound first. On Facebook it downloads the audio
     track the player streams.
   - A video with captions in English, Italian or Albanian (made by hand, or
@@ -74,10 +75,10 @@ the user's native language.
   - Live streams (no fixed length) are translated as they play instead (live
     mode), a few seconds behind. On YouTube, fol waits for ads to finish first.
   - Audio never leaves your computer. Models download from huggingface.co right
-    after fol is installed (Whisper base about 210 MB, the Albanian speech model
-    about 570 MB, each translation direction about 140 MB, the speech detector 2 MB), and again only for
+    after fol is installed (Whisper base 80 to 210 MB, the Albanian speech model
+    570 MB, or 760 MB without a supported graphics card, each translation direction about 140 MB, the speech detector 2 MB), and again only for
     what a new language or speech model needs, so videos never wait for a
-    download. The settings page and the popup show the download's progress.
+    download. The models leave the memory after 10 minutes without use. The settings page and the popup show the download's progress.
     A long video with an audio file starts about as soon as a short one.
 - **Caption translation.** When a video already shows captions, they are
   translated automatically (see `extension/captions/README.md`).
@@ -159,5 +160,5 @@ scripts/vendor.mjs     copies Transformers.js and ONNX Runtime into extension/ve
 ```
 
 Settings keys in `chrome.storage.sync`: `targetLanguage` (BCP-47 base code such as
-`sq` or `en`), `enabled`, `showSubtitles`, `hideOriginalCaptions`, `dubAudio`,
-`speechModel` (`base` or `small`).
+`sq` or `en`), `enabled`, `showSubtitles`, `hideOriginalCaptions`, `speechModel`
+(`auto`, `base`, `small` or `turbo`), `subtitleTheme`, `subtitleSize`.

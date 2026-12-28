@@ -9,14 +9,11 @@
  *   response: { ok: true, translations: string[], detectedSource: "en" | null }
  *          or { ok: false, error: "..." }
  *
- * Providers, tried in order (the content script tries Chrome's free on-device
- * Translator API before it ever sends this message):
- *   1. LibreTranslate (open source, AGPL, free to self-host) when the user sets
- *      chrome.storage.sync "libreTranslateUrl" (plus "libreTranslateApiKey" if
- *      the server needs one).
- *   2. Google's public "gtx" web endpoint. GUESS / RISK: free but unofficial,
- *      undocumented and rate-limited (it can answer with a captcha page). Kept
- *      only as a last resort; turn it off with "allowUnofficialGoogle": false.
+ * Uses Google's public "gtx" web endpoint, as a last resort (the content script
+ * tries Chrome's free on-device Translator API before it ever sends this
+ * message). GUESS / RISK: free but unofficial, undocumented and rate-limited (it
+ * can answer with a captcha page). Turn it off by setting chrome.storage.sync
+ * "allowUnofficialGoogle" to false.
  */
 (function () {
   "use strict";
@@ -53,43 +50,9 @@
     return { text: translated, detected: typeof data[2] === "string" ? data[2] : null };
   }
 
-  async function libreTranslate(text, target, source, cfg) {
-    const base = cfg.libreTranslateUrl.replace(/\/+$/, "");
-    const body = { q: text, source: source || "auto", target, format: "text" };
-    if (cfg.libreTranslateApiKey) body.api_key = cfg.libreTranslateApiKey;
-    const res = await fetch(base + "/translate", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) throw new Error("LibreTranslate HTTP " + res.status);
-    const data = await res.json();
-    if (typeof data.translatedText !== "string") throw new Error("LibreTranslate: " + (data.error || "bad response"));
-    const det = data.detectedLanguage && data.detectedLanguage.language;
-    return { text: data.translatedText, detected: det || null };
-  }
-
-  function providerConfig() {
-    return new Promise((resolve) => {
-      chrome.storage.sync.get(["libreTranslateUrl", "libreTranslateApiKey", "allowUnofficialGoogle"], (got) =>
-        resolve(got || {})
-      );
-    });
-  }
-
-  async function translateOne(text, target, source, cfg) {
-    const errors = [];
-    if (cfg.libreTranslateUrl) {
-      try { return await libreTranslate(text, target, source, cfg); } catch (e) { errors.push(e.message); }
-    }
-    if (cfg.allowUnofficialGoogle !== false) {
-      try { return await gtxTranslate(text, target, source); } catch (e) { errors.push(e.message); }
-    }
-    throw new Error(errors.join("; ") || "no translation provider configured");
-  }
-
   async function translateMany(texts, target, source) {
-    const cfg = await providerConfig();
+    const { allowUnofficialGoogle } = await chrome.storage.sync.get("allowUnofficialGoogle");
+    if (allowUnofficialGoogle === false) throw new Error("no translation provider configured");
     const out = [];
     let detectedSource = null;
     for (const raw of texts) {
@@ -98,7 +61,7 @@
       const key = (source || "auto") + "|" + target + "|" + text;
       let hit = cacheGet(key);
       if (!hit) {
-        hit = await translateOne(text, target, source, cfg);
+        hit = await gtxTranslate(text, target, source);
         cacheSet(key, hit);
       }
       detectedSource = detectedSource || hit.detected;
@@ -118,13 +81,6 @@
       .then((r) => sendResponse({ ok: true, ...r }))
       .catch((e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
     return true; // async response
-  });
-
-  // Provider settings changed: earlier results may come from another provider.
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "sync" && ["libreTranslateUrl", "libreTranslateApiKey", "allowUnofficialGoogle"].some((k) => k in changes)) {
-      cache.clear();
-    }
   });
 
   // Exposed for tests / other worker code.

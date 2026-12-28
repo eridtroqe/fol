@@ -41,7 +41,7 @@ footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--rule);color:v
 <body>
 <main>
 <h1>fol Privacy Policy</h1>
-<p class="meta">Effective 9 December 2026 · Applies to the fol Chrome extension, version 0.1.0 and later</p>
+<p class="meta">Effective 28 December 2026 · Applies to the fol Chrome extension, version 0.1.0 and later</p>
 
 <p class="lede">fol has no accounts, no analytics and no ads, and the developer receives none of your data. Video audio is turned into text and translated on your own computer. The one exception: when a video already shows captions and Chrome can't translate them on your device, fol sends the caption text to Google's translation service.</p>
 
@@ -72,7 +72,7 @@ footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--rule);color:v
 <li>It does not collect, sell, rent or share personal information.</li>
 <li>It has no analytics, crash reporting, tracking or advertising.</li>
 <li>It does not ask you to sign in, and it does not read your messages, posts, contacts or account details.</li>
-<li>It runs only on facebook.com, instagram.com and tiktok.com. It does not see what you do on other sites.</li>
+<li>It runs only on facebook.com, instagram.com, tiktok.com and youtube.com. It does not see what you do on other sites.</li>
 <li>It does not use your data for anything except translating the videos you watch.</li>
 </ul>
 
@@ -81,7 +81,7 @@ footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--rule);color:v
 <li><strong>Access to Facebook, Instagram, TikTok and YouTube</strong>: to find videos on the page, show the Translate button and draw subtitles over the video. fol also runs a small script inside these pages to find a video's captions and to read the audio the site's player has loaded.</li>
 <li><strong>Access to Facebook and Instagram media servers</strong> (<code>fbcdn.net</code>, <code>cdninstagram.com</code>) and <strong>webRequest</strong>: these sites stream audio and video as separate files. fol notes the address of each video's audio file, so it can download the whole audio track when you press Translate.</li>
 <li><strong>Access to <code>translate.googleapis.com</code></strong>: the caption translation fallback described in section 2.</li>
-<li><strong>offscreen</strong>: runs the speech model in a hidden extension page, so it stays loaded between videos.</li>
+<li><strong>offscreen</strong>: runs the speech model in a hidden extension page, so it stays loaded between videos. The page closes after 10 minutes without use.</li>
 <li><strong>storage</strong>: saves your settings and the subtitles fol has already made.</li>
 </ul>
 

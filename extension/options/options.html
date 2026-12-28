@@ -35,10 +35,10 @@
         <option value="auto">Automatic: base for English and Italian, large for Albanian</option>
         <option value="base">Whisper base for all: fastest, 80–210 MB download</option>
         <option value="small">Whisper small for all: 250–600 MB download</option>
-        <option value="turbo">Whisper large-v3-turbo for all: most accurate, about 760 MB download</option>
+        <option value="turbo">Whisper large-v3-turbo for all: most accurate, 570–760 MB download</option>
       </select>
     </label>
-    <p class="hint">Albanian speech needs the large model (about 760 MB), because the smaller ones get it wrong. Translating also needs a small offline translator (about 140 MB per direction), unless Chrome's own on-device translator already has that language pair. fol downloads all of them once, right after it is installed and when you change these settings, so videos never wait for a download.</p>
+    <p class="hint">Albanian speech needs the large model (570 MB, or 760 MB without a supported graphics card), because the smaller ones get it wrong. Translating also needs a small offline translator (about 140 MB per direction), unless Chrome's own on-device translator already has that language pair. fol downloads all of them once, right after it is installed and when you change these settings, so videos never wait for a download.</p>
 
     <label class="check">
       <input type="checkbox" id="enabled">
@@ -51,10 +51,6 @@
     <label class="check">
       <input type="checkbox" id="hideOriginalCaptions">
       <span>Hide the site's original captions while translating</span>
-    </label>
-    <label class="check">
-      <input type="checkbox" id="dubAudio">
-      <span>Replace the audio with a translated voice <em>(coming later)</em></span>
     </label>
 
     <p id="status" role="status"></p>

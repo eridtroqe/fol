@@ -301,7 +301,7 @@
         // A selector match counts once it changes; a heuristic match needs to
         // change twice during playback so static titles/usernames never qualify.
         const qualifies = fromSelector ? st.changes >= 1 || el === this.captionEl : st.changes >= 2;
-        if (!qualifies || !text) continue;
+        if (!qualifies || !/\p{L}/u.test(text)) continue; // no letters: the player's clock, a counter
         const score = st.last + (fromSelector ? 5000 : 0) + (el === this.captionEl ? 1000 : 0);
         if (score > bestScore) { bestScore = score; best = el; }
       }
@@ -348,10 +348,16 @@
       this.debounce = setTimeout(() => this.translateCurrent(), kind === "track" ? 0 : 250);
     }
 
+    // While fol translates this video's speech (src/content.js), its own
+    // subtitles are shown instead, and no caption text leaves the computer.
+    stepsAside() {
+      return (this.video.dataset.folAudio || "idle") !== "idle";
+    }
+
     async translateCurrent() {
       const text = this.sourceText;
       const seq = ++this.seq;
-      if (!active() || !text) return this.show("");
+      if (!active() || !text || this.stepsAside()) return this.show("");
       const out = await translate(text);
       if (seq !== this.seq || text !== this.sourceText) return; // stale
       // null: already in the user's language. undefined: failed; show nothing.
@@ -359,9 +365,7 @@
     }
 
     show(text) {
-      // While fol translates this video's speech (src/content.js), its own
-      // subtitles are shown instead: one translation at a time.
-      if (this.video.dataset.folAudio && this.video.dataset.folAudio !== "idle") text = "";
+      if (this.stepsAside()) text = ""; // (it may have started during the translation)
       this.textEl.textContent = text;
       this.textEl.dataset.lang = targetLang().toUpperCase();
       this.overlay.hidden = !text || !active();

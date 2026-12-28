@@ -13,7 +13,6 @@ var FOL_DEFAULT_SETTINGS = {
   targetLanguage: "en",
   enabled: true,
   showSubtitles: true,
-  dubAudio: false,
   hideOriginalCaptions: false,
   // Whisper model for audio translation, downloaded once, runs on this device.
   // "auto": base (fast) for English and Italian, large-v3-turbo for Albanian,

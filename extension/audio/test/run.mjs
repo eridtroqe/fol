@@ -30,7 +30,7 @@
 // offline translators ~140 MB per direction) into a reused profile in the temp folder.
 // Run: node extension/audio/test/run.mjs [spoken] [targets] [sections]   e.g.  it,sq en
 // Sections: download, short, reload, nosource, live, longfile, longlisten, fast, slow,
-// captions, mse, reels, nospeech (default: all).
+// captions, mse, reels, nospeech, names, crowded, idle (default: all).
 // To run sections side by side, give each its own copy of the profile folder
 // (with the downloaded models) in FOL_TEST_PROFILE.
 import { createRequire } from "node:module";
@@ -55,7 +55,7 @@ const LANGS = ["en", "it", "sq"];
 const spoken = (process.argv[2] || LANGS.join(",")).split(",");
 const targets = (process.argv[3] || LANGS.join(",")).split(",");
 
-const sections = (process.argv[4] || "download,short,reload,nosource,live,longfile,longlisten,fast,slow,captions,mse,reels,nospeech").split(",");
+const sections = (process.argv[4] || "download,short,reload,nosource,live,longfile,longlisten,fast,slow,captions,mse,reels,nospeech,names,crowded,idle").split(",");
 const REPEATS = 14; // how often the clip is repeated in the long videos
 
 // Words that should show up when the clip's meaning is rendered in each language.
@@ -84,6 +84,12 @@ if (sections.some((s) => s.startsWith("long") || s === "fast" || s === "slow" ||
     "-map", "1:v", "-map", "0:a", "-shortest", "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-g", "10", "-b:v", "150k", "-c:a", "copy", video]);
   const duration = Number(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", video]).toString());
   media.long = media.fast = { audio, video, duration };
+}
+
+// Another clip of about the same length, for a page with several videos.
+if (sections.includes("crowded")) {
+  const audio = path.join(here, "fixtures", (spoken[0] === "it" ? "en" : "it") + ".ogg");
+  media.decoy = { audio, duration: Number(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", audio]).toString()) };
 }
 
 // 30 s without speech (rumbling noise and a hum, like wind or a crowd), then
@@ -172,7 +178,7 @@ await new Promise((r) => cdn.listen(0, "127.0.0.1", r));
 const cdnPort = cdn.address().port;
 const filesUrl = `https://media.fol-test.example:${cdnPort}`;
 
-const VIDEO_IDS = { en: 9100000000001, it: 9100000000002, sq: 9100000000003, long: 9100000000004, fast: 9100000000005, noisy: 9100000000006 };
+const VIDEO_IDS = { en: 9100000000001, it: 9100000000002, sq: 9100000000003, long: 9100000000004, fast: 9100000000005, noisy: 9100000000006, decoy: 9100000000007 };
 const efg = (lang) => Buffer.from(JSON.stringify({ vencode_tag: "dash_ln_heaac_vbr3_audio", video_id: VIDEO_IDS[lang], duration_s: Math.round(media[lang].duration) })).toString("base64");
 
 function page(kind, lang) {
@@ -182,7 +188,8 @@ function page(kind, lang) {
   // kind "live": the picture and sound come from another playing video, so
   // there's no fixed length (like a live stream).
   const blobVideo = `fetch("${filesUrl}/${lang}.webm").then(r => r.blob()).then(b => { v.src = URL.createObjectURL(b); });`;
-  const dashAudio = VIDEO_IDS[lang] ? `fetch("https://video.test.fbcdn.net:${cdnPort}/o1/v/t2/f2/m412/audio-${lang}?efg=${encodeURIComponent(efg(lang))}&bytestart=0&byteend=999");` : "";
+  const audioRequest = (lang) => `fetch("https://video.test.fbcdn.net:${cdnPort}/o1/v/t2/f2/m412/audio-${lang}?efg=${encodeURIComponent(efg(lang))}&bytestart=0&byteend=999")`;
+  const dashAudio = VIDEO_IDS[lang] ? audioRequest(lang) + ";" : "";
   // kind "mse": the long video streamed like TikTok's player does (above).
   // kind "tiktok": a blob: video whose captions (WebVTT) are listed in the
   // page's data, like TikTok's. kind "fbcaptions": like "dash", plus captions
@@ -200,6 +207,8 @@ function page(kind, lang) {
       video_available_captions_locales: [{ locale: { en: "en_US", it: "it_IT", sq: "sq_AL" }[lang], localized_creation_method: null, captions_url: `${filesUrl}/caption-${lang}.srt` }] } } } } }]]] })}</script>`);
   const script = kind === "file" ? `v.src = "${filesUrl}/${lang}.webm";`
     : kind === "dash" ? blobVideo + dashAudio
+    // "crowded": like "dash", then the page also loads another video's audio.
+    : kind === "crowded" ? blobVideo + `${audioRequest(lang)}.then(() => ${audioRequest("decoy")});`
     : kind === "live" ? `const s = document.createElement("video"); s.crossOrigin = "anonymous"; s.style.cssText = "position:absolute;width:2px;height:2px;opacity:0"; document.body.append(s); s.src = "${filesUrl}/${lang}.webm"; s.muted = true; s.loop = true; s.play().then(() => { v.srcObject = s.captureStream(); }, (e) => console.log("source video: " + e.message));`
     : blobVideo;
   return playerPage(script, "1");
@@ -281,7 +290,8 @@ const ctx = await chromium.launchPersistentContext(profile, {
     "--autoplay-policy=no-user-gesture-required", "--ignore-certificate-errors",
     `--host-resolver-rules=MAP video.test.fbcdn.net 127.0.0.1, MAP media.fol-test.example 127.0.0.1`,
     // The fake hosts live on 127.0.0.1; let a "public" page reach them.
-    "--disable-features=LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessRespectPreflightResults"],
+    // And media keys (or another app's media controls) must not pause the test videos.
+    "--disable-features=LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessRespectPreflightResults,HardwareMediaKeyHandling"],
   viewport: { width: 420, height: 700 }
 });
 await ctx.route("https://www.tiktok.com/fol-test/**", (r) => {
@@ -312,9 +322,10 @@ async function openPage(kind, source) {
   const p = await ctx.newPage();
   if (process.env.FOL_DEBUG) p.on("console", (m) => console.log("  console:", m.type(), m.text()));
   if (process.env.FOL_DEBUG) p.on("pageerror", (e) => console.log("  pageerror:", e.message));
-  // TikTok-like pages name the video in the address, like /@someone/video/ID.
+  // TikTok-like pages name the video in the address, like /@someone/video/ID;
+  // so does the long video's, like Facebook's /videos/ID (its work is reused after a reload).
   await p.goto(kind === "mse" || kind === "tiktok" ? `https://www.tiktok.com/fol-test/video/${VIDEO_IDS[source]}?kind=${kind}&lang=${source}`
-    : `https://www.facebook.com/fol-test/${kind}?lang=${source}`);
+    : `https://www.facebook.com/fol-test/${kind}${source === "long" ? "/videos/" + VIDEO_IDS.long : ""}?lang=${source}`);
   await p.waitForSelector(".fol-button", { timeout: 15000 });
   await p.waitForFunction(() => document.getElementById("v").readyState >= 2, null, { timeout: 15000 }).catch(async (e) => {
     console.log("  video did not load:", await p.evaluate(() => { const v = document.getElementById("v"); return JSON.stringify({ src: v.src, rs: v.readyState, ns: v.networkState, err: v.error && v.error.message }); }));
@@ -780,7 +791,72 @@ async function noSpeechVideo(target) {
   await p.close();
 }
 
+// Two videos with no id and the same length, one after the other in the same
+// player: each has its own name, so neither gets the other's saved subtitles.
+async function videoNames() {
+  await sw.evaluate(() => {
+    self.pageKeys = [];
+    chrome.runtime.onMessage.addListener((m) => { if (m && m.type === "FOL_VIDEO_PREPARE") self.pageKeys.push(m.pageKey); });
+  });
+  const p = await openPage("nosource", spoken[0]);
+  const nameNow = async () => {
+    await sw.evaluate(() => { self.pageKeys.length = 0; });
+    await p.click(".fol-button");
+    let key = null;
+    for (let i = 0; i < 100 && !key; i++) { await p.waitForTimeout(100); key = await sw.evaluate(() => self.pageKeys[0]); }
+    await p.click(".fol-button"); // cancel
+    await p.waitForFunction(() => document.querySelector(".fol-overlay").dataset.folMode === "idle");
+    return key;
+  };
+  const first = await nameNow(), again = await nameNow();
+  await p.evaluate(async (url) => {
+    const v = document.getElementById("v");
+    v.src = URL.createObjectURL(await (await fetch(url)).blob());
+    await new Promise((r) => v.addEventListener("canplay", r, { once: true }));
+  }, `${filesUrl}/${spoken[0]}.webm`);
+  const second = await nameNow();
+  check(!!first && first === again, `[names] pressing the button again finds the same video (${first})`);
+  check(!!second && second !== first, `[names] the next video of the same length gets another name (${second})`);
+  await p.close();
+}
+
+// The engine page closes itself when it has had nothing to do for a while, and
+// not while a job runs.
+function idleEngine() {
+  const engine = fs.readFileSync(path.join(ext, "audio", "offscreen.js"), "utf8");
+  const source = engine.slice(engine.indexOf("const IDLE_LIMIT_MS"), engine.indexOf("// Which OPUS-MT models translate src"));
+  const jobs = new Map([[1, {}]]), timers = [];
+  let closed = 0;
+  const stayOpen = new Function("jobs", "downloading", "window", "setTimeout", "clearTimeout", source + "return stayOpen;")(
+    jobs, new Map(), { close: () => closed++ }, (fn, ms) => timers.push({ fn, ms }), () => {});
+  stayOpen();
+  timers.at(-1).fn();
+  const whileBusy = closed;
+  jobs.clear();
+  timers.at(-1).fn();
+  check(whileBusy === 0 && timers.length === 2 && timers[1].ms === 600000 && closed === 1, "[idle] the engine closes after 10 minutes with nothing to do, not during a job");
+}
+
+// Several audio files of about the video's length (a feed): the one that is
+// really as long as the video is used, not the newest.
+async function crowdedPage(target) {
+  const source = spoken[0], label = `crowded ${source}→${target}`;
+  await sw.evaluate((t) => chrome.storage.sync.set({ targetLanguage: t, speechModel: "auto" }), target);
+  const p = await openPage("crowded", source);
+  await p.waitForTimeout(1000);
+  await p.click(".fol-button");
+  const r = await waitReady(p, label, 300000);
+  const keys = (await saved("transcripts")).map(([k]) => k);
+  const has = (name) => keys.some((k) => k.startsWith(`facebook:${VIDEO_IDS[name]}|`));
+  check(r.mode === "ready" && !r.listened, `[${label}] ready after ${r.secs.toFixed(1)}s from an audio file`);
+  check(has(source) && !has("decoy"), `[${label}] with its own sound, not another video's (${keys.join(", ")})`);
+  await p.close();
+}
+
 try {
+  if (sections.includes("idle")) idleEngine();
+  if (sections.includes("names")) await videoNames();
+  if (sections.includes("crowded")) await crowdedPage(targets[0]);
   if (sections.includes("download")) await downloadAhead();
   if (sections.includes("short")) for (const source of spoken) {
     for (const target of targets) {

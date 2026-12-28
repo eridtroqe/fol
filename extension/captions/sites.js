@@ -42,7 +42,7 @@
       // YouTube's own captions: one span per line inside .caption-window. These
       // class names have been stable for years.
       captionSelectors: [".ytp-caption-segment"],
-      ignoreSelectors: [".ytp-chrome-top", ".ytp-title", ".ytp-ce-element", ".ytp-tooltip", ".ytp-ad-module"],
+      ignoreSelectors: [".ytp-chrome-top", ".ytp-chrome-bottom", ".ytp-title", ".ytp-ce-element", ".ytp-tooltip", ".ytp-ad-module"],
     },
     facebook: {
       match: /(^|\.)facebook\.com$/,

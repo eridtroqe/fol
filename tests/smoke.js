@@ -26,9 +26,12 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'fol-'));
       buttons: [...document.querySelectorAll('.fol-button')].map(b => b.textContent),
     }));
     console.log(site, JSON.stringify(r));
-    if (site === 'youtube') {
+    if (site !== 'youtube') { // two videos get a button, the tiny one doesn't
+      const want = JSON.stringify({ tagged: [site, site, null], buttons: ['Translate → EN', 'Translate → EN'] });
+      if (JSON.stringify(r) !== want) throw new Error(`${site}: expected ${want}`);
+    } else {
       const inPlayer = await page.evaluate(() => !!document.querySelector('.html5-video-player > .fol-overlay'));
-      if (r.tagged[0] !== 'youtube' || !inPlayer) throw new Error('YouTube player not detected');
+      if (r.tagged[0] !== 'youtube' || r.buttons.length !== 1 || !inPlayer) throw new Error('YouTube player not detected');
     }
     if (site==='tiktok') {
       await page.click('.fol-button');
@@ -42,8 +45,12 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'fol-'));
   await opt.goto(`chrome-extension://${id}/options/options.html`);
   await opt.selectOption('#targetLanguage', 'sq');
   await opt.waitForTimeout(300);
-  console.log('saved', JSON.stringify(await sw.evaluate(() => chrome.storage.sync.get(null))));
-  const p2 = ctx.pages().find(p => p.url().includes('tiktok'));
-  console.log('tiktok button after change:', await p2.textContent('.fol-button'));
+  const saved = await sw.evaluate(() => chrome.storage.sync.get(null));
+  console.log('saved', JSON.stringify(saved));
+  if (saved.targetLanguage !== 'sq') throw new Error('the settings page did not save the language');
+  const p2 = ctx.pages().find(p => p.url().includes('instagram'));
+  const button = await p2.textContent('.fol-button');
+  console.log('instagram button after change:', button);
+  if (button !== 'Translate → SQ') throw new Error('open pages did not follow the language change');
   await ctx.close();
 })().catch(e => { console.error(e); process.exit(1); });

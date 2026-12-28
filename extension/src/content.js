@@ -168,7 +168,7 @@
       return m ? m[1] : null;
     }
     // On reels pages the address names the reel on screen, and changes as you
-    // scroll: there a reel is named by its own wrapper, or by its length.
+    // scroll: there a reel is named by its own wrapper, or not at all.
     if (onReels()) return elementVideoId(entry.video);
     const m = path.match(/\/(?:reel|reels|videos|video|watch)\/(\d{6,})/) || path.match(/[?&]v=(\d{6,})/);
     return m ? m[1] : null;
@@ -199,15 +199,13 @@
   // same for a reel made ahead and, later, watched, so the work is found again.
   function describe(entry) {
     const v = entry.video;
-    const reels = onReels() && platform !== "youtube";
     return {
       platform,
       src: v.currentSrc || v.src || "",
       pageVideoId: pageVideoId(entry),
-      // Names the video when nothing else does (e.g. a feed): page + length.
-      pageKey: reels
-        ? location.host + "/reels#" + v.duration.toFixed(2) + "#" + (v.currentSrc || v.src || "")
-        : location.host + location.pathname + location.search + "#" + Math.round(v.duration),
+      // Names the video when nothing else does (e.g. a feed), while it's loaded.
+      // (Page and length aren't enough: another video would get its subtitles.)
+      pageKey: location.host + "#" + entry.name,
       duration: v.duration,
       spokenHint: v.dataset.folSpoken || null // set by FolPageMedia.captions()
     };
@@ -862,13 +860,14 @@
     const overlay = createOverlay(id);
     overlay.hidden = !settings.enabled;
     container.appendChild(overlay);
-    const entry = { video, overlay, mode: "idle" };
+    const entry = { video, overlay, mode: "idle", name: crypto.randomUUID() };
     tracked.set(id, entry);
     // A different video loaded into the same player (e.g. swiping to the next
     // reel): its translation no longer applies.
     video.addEventListener("emptied", () => {
       stopAhead(entry);
       if (entry.mode !== "idle") stopTranslation(entry, { newVideo: true });
+      entry.name = crypto.randomUUID();
     });
     return true;
   }

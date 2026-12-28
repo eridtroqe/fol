@@ -164,8 +164,8 @@ chrome.webRequest.onBeforeRequest.addListener(
 const platform = (message) => message.platform || "web";
 
 // Pick the audio file for a <video>: its own URL when it plays a plain file,
-// else by id when the page URL names one, else by matching the duration among
-// recently loaded audio tracks.
+// else by id when the page names one, else those of about its length among
+// recently loaded audio tracks (`several`, newest first: the engine measures them).
 async function findAudioSource(tabId, { platform, src, pageVideoId, duration }) {
   if (src && /^https?:/.test(src)) {
     const u = new URL(src);
@@ -176,10 +176,9 @@ async function findAudioSource(tabId, { platform, src, pageVideoId, duration }) 
     const hit = log.get(pageVideoId);
     if (!duration || !hit.duration || Math.abs(hit.duration - duration) <= 2) return { url: hit.url, key: platform + ":" + pageVideoId };
   }
-  const matches = [...log.entries()].filter(([, a]) => duration && a.duration && Math.abs(a.duration - duration) <= 1.5);
-  if (!matches.length) return null;
-  const [id, hit] = matches[matches.length - 1];
-  return { url: hit.url, key: platform + ":" + id };
+  const several = [...log.entries()].filter(([, a]) => duration && a.duration && Math.abs(a.duration - duration) <= 1.5)
+    .map(([id, a]) => ({ url: a.url, key: platform + ":" + id })).reverse();
+  return several.length ? { several } : null;
 }
 
 
@@ -248,7 +247,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const jobId = message.jobId;
       Promise.all([findAudioSource(tabId, message), chrome.storage.local.get("testPartDelayMs")]).then(([source, test]) => {
         // No audio file: the tab will listen to the video itself (fast listening).
-        if (!source) source = { url: null, key: platform(message) + ":" + (message.pageVideoId || message.pageKey) };
+        // (Captions need no audio, and a file of about the same length is no name.)
+        if (!source || (source.several && message.captions)) source = { url: null, key: platform(message) + ":" + (message.pageVideoId || message.pageKey) };
         withEngine(async (settings) =>
         chrome.runtime.sendMessage({
           target: "offscreen",
@@ -257,6 +257,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           jobId,
           key: source.key,
           url: source.url,
+          several: source.several || null,
           duration: message.duration,
           position: message.position,
           // YouTube captions, when the video has some: no audio is needed then.

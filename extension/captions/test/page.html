@@ -25,7 +25,14 @@
       <track kind="captions" srclang="en" label="English" src="/captions.vtt" default>
     </video>
   </div>
+  <!-- Player C: no captions, but a clock that changes every second. -->
+  <div class="player" id="pc">
+    <video id="vc" muted autoplay loop playsinline src="/clip.webm"></video>
+    <div class="x1a2b3"><span id="clock">0:00</span> / 3:45</div>
+  </div>
   <script>
+    let seconds = 0;
+    setInterval(() => { document.getElementById("clock").textContent = "0:" + String(++seconds % 60).padStart(2, "0"); }, 1000);
     const lines = ["Hello everyone", "Welcome to my kitchen", "Today we cook pasta", "Add some salt"];
     let i = 0;
     setInterval(() => { document.getElementById("cap").textContent = lines[i++ % lines.length]; }, 900);

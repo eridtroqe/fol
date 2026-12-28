@@ -20,7 +20,7 @@ translation as a subtitle over the video.
 // extension/manifest.json
 "host_permissions": ["https://translate.googleapis.com/*"],
 "content_scripts": [{
-  "matches": ["https://*.facebook.com/*", "https://*.instagram.com/*", "https://*.tiktok.com/*"],
+  "matches": ["https://*.facebook.com/*", "https://*.instagram.com/*", "https://*.tiktok.com/*", "https://*.youtube.com/*"],
   "js": ["src/languages.js", "captions/sites.js", "captions/content.js"],
   "css": ["captions/overlay.css"],
   "run_at": "document_idle"
@@ -54,11 +54,7 @@ transcription is a separate feature).
 
 1. **Chrome's built-in on-device Translator API** when the language pair is
    already downloaded. Free, private, no network.
-2. **LibreTranslate** (open source, AGPL, free to self-host) when
-   `libreTranslateUrl` is set in `chrome.storage.sync` (plus
-   `libreTranslateApiKey` if that server needs one). The public
-   libretranslate.com instance needs a paid key; self-hosting is free.
-3. **Google's unofficial `gtx` endpoint** as a last resort. Free but
+2. **Google's unofficial `gtx` endpoint** as a last resort. Free but
    undocumented and rate-limited, and it may start returning captcha pages.
    Set `allowUnofficialGoogle: false` to turn it off.
 

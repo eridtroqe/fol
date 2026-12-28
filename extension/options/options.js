@@ -1,5 +1,5 @@
 const SELECTS = ["targetLanguage", "speechModel"];
-const KEYS = ["targetLanguage", "speechModel", "enabled", "showSubtitles", "hideOriginalCaptions", "dubAudio"];
+const KEYS = ["targetLanguage", "speechModel", "enabled", "showSubtitles", "hideOriginalCaptions"];
 const statusEl = document.getElementById("status");
 const select = document.getElementById("targetLanguage");
 

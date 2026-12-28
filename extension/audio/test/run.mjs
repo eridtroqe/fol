@@ -215,7 +215,7 @@ function playerPage(script, wrapper, data = "") {
 
 // A feed of three reels, one under the other, like TikTok's: one with an audio
 // file, one whose captions are listed in the page's data, and the long video
-// streamed through Media Source (only about 30 s ahead of where it is).
+// streamed through Media Source (loaded past the 90 s that fol makes ahead).
 const REEL_IDS = [1, 2, 3].map((i) => "740000000000000000" + i);
 function reelsPage([a, b]) {
   const reel = (i) => `<div data-e2e="feed-video" id="item-${REEL_IDS[i - 1]}" style="position:relative;width:360px;height:640px;margin:30px 20px 60px">
@@ -228,13 +228,13 @@ function reelsPage([a, b]) {
       const r1 = document.getElementById("r1"), r2 = document.getElementById("r2"), r3 = document.getElementById("r3");
       r1.src = "${filesUrl}/${a}.webm";
       fetch("${filesUrl}/${b}.webm").then(r => r.blob()).then(x => { r2.src = URL.createObjectURL(x); });
-      ${msePlayer("r3")}
+      ${msePlayer("r3", 120)}
     </script></body></html>`;
 }
 
-// A small Media Source player: the header, then 2 s pieces, about 30 s ahead
+// A small Media Source player: the header, then 2 s pieces, `lead` seconds ahead
 // of the viewer; after a seek it starts again from the piece there.
-function msePlayer(el = "v") {
+function msePlayer(el = "v", lead = 30) {
   return `const SEGS = ${JSON.stringify(hlsDurations)}, starts = [];
     let total = 0;
     for (const d of SEGS) { starts.push(total); total += d; }
@@ -256,7 +256,7 @@ function msePlayer(el = "v") {
         next = Math.max(0, starts.findIndex((s, i) => s + SEGS[i] > ${el}.currentTime));
       });
       setInterval(async () => {
-        if (busy || sb.updating || next >= SEGS.length || starts[next] > ${el}.currentTime + 30) return;
+        if (busy || sb.updating || next >= SEGS.length || starts[next] > ${el}.currentTime + ${lead}) return;
         busy = true;
         const g = gen, i = next;
         try {
@@ -641,6 +641,36 @@ async function mseVideo(target) {
   await p.close();
 }
 
+// What fol has saved: [key, value] pairs.
+const saved = (store) => sw.evaluate((store) => new Promise((resolve, reject) => {
+  const open = indexedDB.open("fol-cache");
+  open.onerror = () => reject(open.error);
+  open.onsuccess = () => {
+    const s = open.result.transaction(store).objectStore(store), keys = s.getAllKeys(), values = s.getAll();
+    values.onsuccess = () => { open.result.close(); resolve(keys.result.map((k, i) => [k, values.result[i]])); };
+  };
+}), store);
+
+// A job cancelled while it writes down a part (a reel made ahead, now watched):
+// the next job for that video uses the part instead of making it again.
+async function takeOver(target) {
+  const r = await sw.evaluate(async ({ url, duration, target }) => {
+    await ensureOffscreen();
+    const key = "takeover:" + Date.now(), written = { 1: 0, 2: 0 };
+    const send = (m) => chrome.runtime.sendMessage({ target: "offscreen", ...m });
+    const start = (jobId) => send({ type: "FOL_VIDEO_PROCESS", jobId, key, url, duration, position: 0, ahead: jobId === 1, targetLanguage: target, speechModel: "auto", languages: ["en", "it", "sq"] });
+    return new Promise((resolve) => {
+      setTimeout(() => resolve({ end: "timeout", written }), 120000);
+      chrome.runtime.onMessage.addListener((m) => {
+        if (m.type === "FOL_VIDEO_PROGRESS" && m.stage === "writing down what is said" && ++written[m.jobId] && m.jobId === 1) send({ type: "FOL_VIDEO_CANCEL", jobId: 1 }).catch(() => {}), start(2);
+        if (m.jobId === 2 && /DONE|FAILED/.test(m.type)) resolve({ end: m.type, written });
+      });
+      start(1);
+    });
+  }, { url: `${filesUrl}/${spoken[0]}.webm`, duration: media[spoken[0]].duration, target });
+  check(r.end === "FOL_VIDEO_DONE" && r.written[1] === 1 && r.written[2] === 0, `[takeover ${spoken[0]}→${target}] a part being written down isn't made twice (${r.end}, ${JSON.stringify(r.written)})`);
+}
+
 // Scrolling reels: translation stays on, and the next two reels are translated
 // while one is watched, so each has its subtitles as soon as it comes up.
 async function reelsFeed(target) {
@@ -680,9 +710,10 @@ async function reelsFeed(target) {
 
   w = await until(async () => (await reel(2)).ahead === "done", 120000);
   check(!!w.x, `[${label}] meanwhile the next reel is translated ahead (${w.secs.toFixed(1)}s)`);
-  w = await until(async () => /waiting|done/.test((await reel(3)).ahead), 120000);
-  const r3 = await reel(3);
-  check(!!w.x, `[${label}] and the one after it, as far as its player has loaded it (${r3.ahead}, after ${w.secs.toFixed(1)}s more)`);
+  w = await until(async () => (await reel(3)).ahead === "done", 120000);
+  check(!!w.x, `[${label}] and the one after it, up to 90 s (${w.secs.toFixed(1)}s more)`);
+  const end3 = Math.max(0, ...(await saved("transcripts")).filter(([k]) => k.includes(REEL_IDS[2])).flatMap(([, x]) => x.parts.map((q) => q.end)));
+  check(end3 >= 89.5 && Math.abs(end3 - 90) > 0.01 && end3 < 98.5, `[${label}] it stops at a pause, not at exactly 90 s (${end3.toFixed(2)}s)`);
   const r1 = await reel(1);
   check(r1.mode === "ready" && !r1.paused, `[${label}] the watched reel kept playing meanwhile (${r1.mode}, ${r1.paused ? "paused" : "playing"})`);
 
@@ -715,6 +746,11 @@ async function reelsFeed(target) {
 // and the speech after it is translated and shown on time.
 async function noSpeechVideo(target) {
   const label = `nospeech ${spoken[0]}→${target}`;
+  // A detector that breaks while running: the part counts as speech.
+  const engine = fs.readFileSync(path.join(ext, "audio", "offscreen.js"), "utf8");
+  const source = engine.slice(engine.indexOf("async function hasSpeech("), engine.indexOf("// CPU only: these models"));
+  const broken = new Function("getVad", "Tensor", "RATE", "console", source + "return hasSpeech(new Float32Array(16000));");
+  check((await broken(async () => async () => { throw new Error("broken"); }, class {}, 16000, { warn() {} }).catch(() => false)) === true, `[${label}] a failing speech detector doesn't stop the translation`);
   await sw.evaluate((t) => chrome.storage.sync.set({ targetLanguage: t, speechModel: "auto" }), target);
   const p = await openPage("dash", "noisy"); // (a blob: video can be sought in; its audio file on the fake CDN)
   await p.evaluate(() => document.getElementById("v").play());
@@ -805,9 +841,15 @@ try {
     const other = (source) => targets.find((t) => t !== source) || targets[0];
     await captionsVideo("tiktok", spoken[0], other(spoken[0]));
     await captionsVideo("fbcaptions", spoken[spoken.length - 1], other(spoken[spoken.length - 1]));
+    const kept = (await saved("transcripts")).map(([k]) => k);
+    const loose = (await saved("translations")).map(([k]) => k).filter((k) => !kept.some((t) => k.startsWith(t + "|")));
+    check(kept.some((k) => k.includes("|captions:")) && !loose.length, `[captions] saved translations can be cleaned up later (${loose.join(", ") || "all"})`);
   }
   if (sections.includes("mse")) await mseVideo(targets[0]);
-  if (sections.includes("reels")) await reelsFeed(targets[0]);
+  if (sections.includes("reels")) {
+    await reelsFeed(targets[0]);
+    await takeOver(targets[0]);
+  }
   if (sections.includes("nospeech")) await noSpeechVideo(targets[0]);
 } catch (e) {
   console.error(e);

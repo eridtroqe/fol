@@ -130,8 +130,8 @@ function asrOptions(size, dev) {
 }
 const MT_OPTIONS = { device: "wasm", dtype: "q8" };
 
-// A speech model, on the GPU if it works there (in half precision if that
-// fails, as before), else on the CPU.
+// A speech model, on the GPU if it works there (in full precision if half
+// precision fails), else on the CPU.
 async function loadAsr(id, size, onProgress) {
   const dev = await pickDevice();
   const load = (options) => pipeline("automatic-speech-recognition", id, { ...options, revision: pinned(id), progress_callback: onProgress });
@@ -171,13 +171,7 @@ function getAsr(size, tabId) {
   return asrCache.get(id);
 }
 
-// The large model takes a few seconds to load: when Albanian is likely (the
-// site says so, or it was the last language heard), it's loaded meanwhile.
-// (Only loaded: a trial run would hold up whatever the GPU does next.)
 let lastSpoken = null; // the language last heard, while this page lives
-function preloadAsr(size, tabId) {
-  getAsr(size, tabId).catch(() => {});
-}
 
 // ---- speech detection
 // Silero VAD (2 MB, MIT, on the CPU). A part with no 0.25 s of speech in a row
@@ -198,24 +192,23 @@ function getVad() {
 }
 
 async function hasSpeech(audio) {
-  let vad;
   try {
-    vad = await getVad();
+    const vad = await getVad();
+    const FRAME = 512, RUN = 8; // 32 ms frames; 8 in a row
+    const sr = new Tensor("int64", BigInt64Array.from([BigInt(RATE)]), []);
+    let state = new Tensor("float32", new Float32Array(2 * 128), [2, 1, 128]);
+    let run = 0;
+    for (let i = 0; i + FRAME <= audio.length; i += FRAME) {
+      const { output, stateN } = await vad({ input: new Tensor("float32", audio.slice(i, i + FRAME), [1, FRAME]), sr, state });
+      state = stateN;
+      run = output.data[0] >= 0.5 ? run + 1 : 0;
+      if (run >= RUN) return true;
+    }
+    return false;
   } catch (e) {
     console.warn("fol: speech detection unavailable", e);
     return true;
   }
-  const FRAME = 512, RUN = 8; // 32 ms frames; 8 in a row
-  const sr = new Tensor("int64", BigInt64Array.from([BigInt(RATE)]), []);
-  let state = new Tensor("float32", new Float32Array(2 * 128), [2, 1, 128]);
-  let run = 0;
-  for (let i = 0; i + FRAME <= audio.length; i += FRAME) {
-    const { output, stateN } = await vad({ input: new Tensor("float32", audio.slice(i, i + FRAME), [1, FRAME]), sr, state });
-    state = stateN;
-    run = output.data[0] >= 0.5 ? run + 1 : 0;
-    if (run >= RUN) return true;
-  }
-  return false;
 }
 
 // CPU only: these models are quick there, and the GPU-friendly half-precision
@@ -664,6 +657,10 @@ async function processVideo(msg, job) {
 
   // 2. What is already transcribed (e.g. for another language): only translate.
   //    Captions are as good as a transcript.
+  //    A job just cancelled for this video (a reel made ahead, now watched) may
+  //    still be writing down a part: wait for it, or that part is made twice.
+  job.tKey = tKey;
+  if (!captions) await Promise.allSettled([...jobs.values()].filter((j) => j.cancelled && j.tKey === tKey).map((j) => j.writing));
   const savedTranscript = captions ? null : await cacheGet("transcripts", tKey);
   const transcript = captions
     ? { language: captions.language, parts: captionParts(captions.segments, duration) }
@@ -671,9 +668,16 @@ async function processVideo(msg, job) {
   const missing = gapsIn(translated, until);
   const todo = transcript.parts.filter((p) => missing.some(([a, b]) => p.start < b - 0.1 && p.end > a + 0.1));
   const cached = captions ? "captions" : gapsIn(transcript.parts, duration).length ? "" : "transcript";
-  if (captions) preloadTranslators(captions.language, tgt, tabId);
+  if (captions) {
+    preloadTranslators(captions.language, tgt, tabId);
+    // Nothing to keep, but cachePrune() finds old translations by their transcripts.
+    await cachePut("transcripts", tKey, { language: captions.language, parts: [] });
+  }
   const hint = msg.spokenHint ? String(msg.spokenHint).toLowerCase().split(/[-_]/)[0] : null;
-  if (auto && !cached && [hint, lastSpoken].some((l) => AUTO_LARGE.has(l))) preloadAsr("turbo", tabId);
+  // The large model takes a few seconds to load: when Albanian is likely (the
+  // site says so, or it was the last language heard), it's loaded meanwhile.
+  // (Only loaded: a trial run would hold up whatever the GPU does next.)
+  if (auto && !cached && [hint, lastSpoken].some((l) => AUTO_LARGE.has(l))) getAsr("turbo", tabId).catch(() => {});
 
   // 3. The rest needs the video's audio.
   let asr = null, speechFound = transcript.parts.some((p) => p.segments.length);
@@ -689,13 +693,11 @@ async function processVideo(msg, job) {
     }
   }
 
-  // Spoken language: from the loudest of the next three parts. Until some speech
-  // has been understood (the video may start with music), look again each time.
+  // Spoken language: from this part, which has speech in it (a louder one may be
+  // music). Until some speech has been understood, look again each time.
   async function findLanguage(part) {
-    const next = [part, ...todo.filter((p) => p.audio && p.start > part.start).slice(0, 2)];
-    const probe = next.reduce((best, p) => (rmsOf(p.audio) > rmsOf(best.audio) ? p : best));
     progress("finding the spoken language", part);
-    transcript.language = lastSpoken = await detectLanguage(await getAsr(auto ? "base" : speechModel, tabId), probe.audio, allowed);
+    transcript.language = lastSpoken = await detectLanguage(await getAsr(auto ? "base" : speechModel, tabId), part.audio, allowed);
     preloadTranslators(WHISPER_TO_ISO[transcript.language] || transcript.language, tgt, tabId);
     asr = null;
   }
@@ -758,10 +760,12 @@ async function processVideo(msg, job) {
     }
     let part = takeNext(todo, job.position);
     if (!part.segments) {
-      const heard = await onSpeech(() => transcribe(part), job.ahead);
-      part = { start: heard.start, end: heard.end, segments: heard.segments };
-      transcript.parts.push(part);
-      await cachePut("transcripts", tKey, transcript);
+      job.writing = onSpeech(() => transcribe(part), job.ahead).then(async ({ start, end, segments }) => {
+        transcript.parts.push({ start, end, segments });
+        await cachePut("transcripts", tKey, transcript);
+        return { start, end, segments };
+      });
+      part = await job.writing;
     }
     await translating;
     const language = transcript.language;

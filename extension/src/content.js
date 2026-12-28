@@ -815,16 +815,16 @@
     ahead.tapping = true;
     ahead.tapAt = performance.now();
     try {
-      const end = Math.min(v.duration, AHEAD_SECONDS);
+      const end = Math.min(v.duration, AHEAD_SECONDS + 8); // (8 s more: the engine stops at a pause in the last 8 s)
       const from = reach(ahead.parts, 0);
       const heard = await FolPageMedia.audio(v, from, Math.min(end, from + TAP_MAX_SECONDS), TAP_MIN_SECONDS, from);
       if (entry.ahead !== ahead || !ahead.canListen) return;
-      const last = !!heard && heard.to >= end - 1;
-      if (!heard || (!last && heard.to - heard.from < TAP_MIN_SECONDS)) return setAhead(entry, "waiting");
+      if (!heard || (heard.to < end - 1 && heard.to - heard.from < TAP_MIN_SECONDS)) return setAhead(entry, "waiting");
+      const last = heard.to >= v.duration - 1;
       ahead.canListen = false;
       const r = await chrome.runtime
         .sendMessage({
-          target: "offscreen", type: "FOL_SCAN_AUDIO", jobId: ahead.jobId, from: heard.from, to: last ? end : heard.to, last,
+          target: "offscreen", type: "FOL_SCAN_AUDIO", jobId: ahead.jobId, from: heard.from, to: last ? v.duration : heard.to, last,
           pcm: FolFastListen.toBase64Pcm16(heard.audio)
         })
         .catch(() => null);

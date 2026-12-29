@@ -14,6 +14,8 @@
 //    the same way, part by part (msg.captions).
 //  - FOL_ASR_RUN: live mode, one short chunk of captured audio at a time, for
 //    videos that can't be listened to in advance (live streams, protected video).
+// Captions a page shows (captions/content.js) are translated here too, one line
+// at a time (FOL_TEXT_TRANSLATE).
 //
 // Pipeline for each live audio chunk (16 kHz mono):
 //   1. Whisper detects the spoken language, choosing only among the languages
@@ -870,6 +872,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg.type === "FOL_SCAN_AUDIO" && job.heard) job.heard.resolve({ from: msg.from, to: msg.to, last: msg.last, audio: decodePcm(msg.pcm) });
     sendResponse({ ok: true });
     return;
+  }
+  if (msg.type === "FOL_TEXT_TRANSLATE") {
+    onTranslator(() => translateText(msg.text, msg.source, msg.targetLanguage)).then(
+      (text) => sendResponse({ ok: true, text }),
+      (e) => sendResponse({ ok: false, error: String(e && e.message || e) })
+    );
+    return true;
   }
   if (msg.type === "FOL_ASR_RUN") {
     const t0 = performance.now();

@@ -30,7 +30,7 @@
 // offline translators ~140 MB per direction) into a reused profile in the temp folder.
 // Run: node extension/audio/test/run.mjs [spoken] [targets] [sections]   e.g.  it,sq en
 // Sections: download, short, reload, nosource, live, longfile, longlisten, fast, slow,
-// captions, mse, reels, nospeech, names, crowded, idle (default: all).
+// captions, drawn, mse, reels, nospeech, names, crowded, idle (default: all).
 // To run sections side by side, give each its own copy of the profile folder
 // (with the downloaded models) in FOL_TEST_PROFILE.
 import { createRequire } from "node:module";
@@ -55,7 +55,7 @@ const LANGS = ["en", "it", "sq"];
 const spoken = (process.argv[2] || LANGS.join(",")).split(",");
 const targets = (process.argv[3] || LANGS.join(",")).split(",");
 
-const sections = (process.argv[4] || "download,short,reload,nosource,live,longfile,longlisten,fast,slow,captions,mse,reels,nospeech,names,crowded,idle").split(",");
+const sections = (process.argv[4] || "download,short,reload,nosource,live,longfile,longlisten,fast,slow,captions,drawn,mse,reels,nospeech,names,crowded,idle").split(",");
 const REPEATS = 14; // how often the clip is repeated in the long videos
 
 // Words that should show up when the clip's meaning is rendered in each language.
@@ -585,6 +585,33 @@ async function fasterThanTranslation(rate, partDelayMs = 0) {
   await p.close();
 }
 
+// Captions the site draws over the video, without pressing the button: they're
+// translated by the offline models on this computer.
+async function drawnCaptions(source, target) {
+  const label = `drawn ${source}→${target}`;
+  await sw.evaluate((t) => chrome.storage.sync.set({ targetLanguage: t }), target);
+  const p = await openPage("file", source);
+  await p.evaluate((lines) => {
+    const v = document.getElementById("v"), cap = document.createElement("div");
+    cap.style.cssText = "position:absolute;left:0;right:0;bottom:40px;color:#fff;text-align:center";
+    v.parentElement.append(cap);
+    v.loop = true;
+    v.play();
+    let i = 0;
+    setInterval(() => { cap.textContent = lines[i++ % lines.length]; }, 2500);
+  }, SENTENCES[source]);
+  const t0 = Date.now();
+  const seen = new Set();
+  while (seen.size < 2 && Date.now() - t0 < 60000) {
+    const text = await p.evaluate(() => { const o = document.querySelector(".fol-sub-overlay"); return o && !o.hidden ? o.textContent : ""; });
+    if (text) seen.add(text);
+    await p.waitForTimeout(100);
+  }
+  const text = [...seen].join(" ");
+  check(seen.size === 2 && EXPECT[target].some((w) => text.toLowerCase().includes(w)), `[${label}] captions on the page are translated offline (${((Date.now() - t0) / 1000).toFixed(1)}s): ${text}`);
+  await p.close();
+}
+
 // A video whose captions the site lists: they're translated, no audio needed.
 async function captionsVideo(kind, source, target) {
   const label = `captions ${kind} ${source}→${target}`;
@@ -921,6 +948,7 @@ try {
     const loose = (await saved("translations")).map(([k]) => k).filter((k) => !kept.some((t) => k.startsWith(t + "|")));
     check(kept.some((k) => k.includes("|captions:")) && !loose.length, `[captions] saved translations can be cleaned up later (${loose.join(", ") || "all"})`);
   }
+  if (sections.includes("drawn")) for (const source of spoken) for (const target of targets) if (source !== target) await drawnCaptions(source, target);
   if (sections.includes("mse")) await mseVideo(targets[0]);
   if (sections.includes("reels")) {
     await reelsFeed(targets[0]);

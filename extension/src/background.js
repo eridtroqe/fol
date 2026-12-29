@@ -1,14 +1,6 @@
 // fol service worker: owns settings defaults and per-tab video state.
 importScripts("languages.js");
 
-// The captions feature (extension/captions/) handles FOL_TRANSLATE_REQUEST
-// (text translation). Load it when present; the worker still starts without it.
-try {
-  importScripts("../captions/translate.js");
-} catch (e) {
-  // captions/translate.js not in this build yet
-}
-
 // Per-tab state lives in storage.session so it survives the service worker
 // being stopped and restarted. Key: "tab:<id>" -> { platform, videoCount }.
 const tabKey = (tabId) => "tab:" + tabId;
@@ -236,6 +228,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           targetLanguage: settings.targetLanguage,
           speechModel: settings.speechModel
         })
+      ).then(sendResponse);
+      return true;
+    }
+    case "FOL_TRANSLATE_REQUEST": {
+      // A caption shown on a page (captions/content.js), translated on this computer.
+      withEngine(() =>
+        chrome.runtime.sendMessage({ target: "offscreen", type: "FOL_TEXT_TRANSLATE", text: message.text, source: message.source, targetLanguage: message.targetLanguage })
       ).then(sendResponse);
       return true;
     }

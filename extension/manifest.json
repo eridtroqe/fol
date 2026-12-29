@@ -14,7 +14,6 @@
     "https://*.facebook.com/*",
     "https://*.instagram.com/*",
     "https://*.tiktok.com/*",
-    "https://translate.googleapis.com/*",
     "https://*.fbcdn.net/*",
     "https://*.cdninstagram.com/*"
   ],

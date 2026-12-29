@@ -1,12 +1,14 @@
 {
   "name": "fol",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "Chrome extension that translates the audio and captions of social media videos.",
   "directories": {
     "test": "tests"
   },
   "scripts": {
     "postinstall": "node scripts/vendor.mjs",
+    "package": "node scripts/package.mjs",
+    "store-images": "node scripts/store-images.mjs",
     "test": "node tests/smoke.js && node extension/captions/test/run.mjs && node extension/audio/test/run.mjs"
   },
   "repository": {

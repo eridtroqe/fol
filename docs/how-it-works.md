@@ -139,12 +139,16 @@ extension/
   captions/            translation of captions the site already shows
   THIRD_PARTY_LICENSES.txt  licenses of the bundled code and font, and credits for the models
   vendor/              model runtime copied by `npm install` (not in git)
+  _locales/            the store summary in English, Italian and Albanian
   options/             settings page
   popup/               toolbar popup
   icons/               drawn from store/icon.svg by scripts/icons.mjs
 tests/smoke.js         Playwright smoke test
 scripts/icons.mjs      draws the icons
 scripts/vendor.mjs     copies Transformers.js and ONNX Runtime into extension/vendor
+scripts/package.mjs    makes the zip for the Chrome Web Store (npm run package)
+scripts/store-images.mjs  makes the store screenshots, promo tile and demo.gif (npm run store-images)
+store/                 listing text, answers for the store's forms, icon and images
 ```
 
 Settings keys in `chrome.storage.sync`: `targetLanguage` (BCP-47 base code such as

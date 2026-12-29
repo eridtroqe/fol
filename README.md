@@ -9,6 +9,11 @@ TikTok and YouTube, made on your own computer.**
 **Translate → SQ** (or IT, or EN) on a video, and fol writes down what is said
 and shows it as subtitles in your language.
 
+![An English video about a new bridge: Translate is pressed, and Albanian subtitles appear](store/images/demo.gif)
+
+*This demo video was translated beforehand. The first time, a video waits while
+fol translates its next part.*
+
 - **Private.** Speech recognition (Whisper) and translation run inside the
   browser. Audio and captions are never sent to a translation service, and there
   is no account, tracking or ads. See the [privacy policy](https://eridtroqe.github.io/fol/privacy.html).

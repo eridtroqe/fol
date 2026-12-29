@@ -1,6 +1,6 @@
 # How fol works
 
-The details behind the [README](../README.md): what fol does on each site, the
+The details behind the [README](https://github.com/eridtroqe/fol/blob/main/README.md): what fol does on each site, the
 models it uses, the tests and the code layout.
 
 ## What works
@@ -80,7 +80,7 @@ models it uses, the tests and the code layout.
     download. The models leave the memory after 10 minutes without use. The settings page and the popup show the download's progress.
     A long video with an audio file starts about as soon as a short one.
 - **Caption translation.** When a video already shows captions, they are
-  translated automatically, on your computer too (see [the captions README](../extension/captions/README.md)).
+  translated automatically, on your computer too (see [the captions README](https://github.com/eridtroqe/fol/blob/main/extension/captions/README.md)).
 - **Easy-to-read subtitles.** Translations are shown in a solid box with
   large, bold letters in Atkinson Hyperlegible (a typeface made by the Braille
   Institute for people with low vision) and a language tag, so they can't be

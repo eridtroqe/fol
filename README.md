@@ -11,7 +11,7 @@ and shows it as subtitles in your language.
 
 - **Private.** Speech recognition (Whisper) and translation run inside the
   browser. Audio and captions are never sent to a translation service, and there
-  is no account, tracking or ads. See the [privacy policy](docs/privacy.html).
+  is no account, tracking or ads. See the [privacy policy](https://eridtroqe.github.io/fol/privacy.html).
 - **English, Italian and Albanian**, in any direction. fol recognizes which one is
   spoken.
 - **Works with or without captions.** If a video has captions, fol translates
@@ -42,7 +42,8 @@ keeps them, so later videos don't wait for a download.
 ## More
 
 - [How it works](docs/how-it-works.md): each site, the models, speed, code layout
-- Run the tests with `npm test` (needs ffmpeg and openssl)
+- Run the tests with `npm test` (needs ffmpeg and openssl, and
+  `npx playwright install chromium` once first)
 - [Report a problem or suggest something](https://github.com/eridtroqe/fol/issues)
 
 ## License

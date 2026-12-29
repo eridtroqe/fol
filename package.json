@@ -14,7 +14,7 @@
     "url": "git+https://github.com/eridtroqe/fol.git"
   },
   "author": "Erid Troqe",
-  "license": "ISC",
+  "license": "MIT",
   "type": "commonjs",
   "bugs": {
     "url": "https://github.com/eridtroqe/fol/issues"

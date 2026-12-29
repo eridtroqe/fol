@@ -3,7 +3,7 @@
  * translated subtitles over the video.
  *
  * Content script (classic). Load order in manifest.json:
- *   src/languages.js (optional, provides FOL_DEFAULT_SETTINGS), captions/sites.js, captions/content.js
+ *   src/languages.js, captions/sites.js, captions/content.js
  *
  * Two caption sources per <video>:
  *   1. TextTrack cues (<track> / player-managed tracks) when a track is showing or hidden.
@@ -12,8 +12,8 @@
  *      the video that changes while the video plays.
  *
  * Translation: Chrome's on-device Translator API when the language pair is
- * already downloaded, otherwise the FOL_TRANSLATE_REQUEST message handled by
- * captions/translate.js in the service worker.
+ * already downloaded, otherwise the offline models in audio/offscreen.js (asked
+ * for with the FOL_TRANSLATE_REQUEST message). Nothing leaves the computer.
  */
 (function () {
   "use strict";
@@ -86,16 +86,28 @@
     }
   }
 
-  function translateViaWorker(text, target) {
+  // The language of the last few captions, detected by the browser, offline.
+  // (One short line isn't enough: "Hello everyone" alone comes out as Spanish.)
+  // null when it isn't one fol translates.
+  async function captionLanguage(heard) {
+    try {
+      const { languages } = await chrome.i18n.detectLanguage(heard.join(". "));
+      const code = languages.length ? languages[0].language.split("-")[0] : "";
+      return FOL_LANGUAGES.some((l) => l.code === code) ? code : null;
+    } catch (e) {
+      return null; // the extension was reloaded or updated
+    }
+  }
+
+  function translateViaEngine(text, source, targetLanguage) {
     return new Promise((resolve) => {
       try {
-        chrome.runtime.sendMessage({ type: "FOL_TRANSLATE_REQUEST", texts: [text], target }, (res) => {
+        chrome.runtime.sendMessage({ type: "FOL_TRANSLATE_REQUEST", text, source, targetLanguage }, (res) => {
           if (chrome.runtime.lastError || !res || !res.ok) {
-            LOG("worker translation failed", chrome.runtime.lastError || (res && res.error));
+            LOG("offline translation failed", chrome.runtime.lastError || (res && res.error));
             return resolve(undefined);
           }
-          if (res.detectedSource && res.detectedSource.split("-")[0] === target) return resolve(null);
-          resolve(res.translations[0]);
+          resolve(res.text);
         });
       } catch (e) {
         resolve(undefined);
@@ -104,12 +116,13 @@
   }
 
   /** Resolves to translated text, null when no translation is needed, undefined on failure. */
-  async function translate(text) {
+  async function translate(text, heard = [text]) {
     const target = targetLang();
-    const key = target + "|" + text;
+    const source = await captionLanguage(heard);
+    const key = target + "|" + source + "|" + text;
     if (tCache.has(key)) return tCache.get(key);
     let out = await translateOnDevice(text, target);
-    if (out === undefined) out = await translateViaWorker(text, target);
+    if (out === undefined && source) out = source === target ? null : await translateViaEngine(text, source, target);
     if (out !== undefined) {
       tCache.set(key, out);
       if (tCache.size > 1000) tCache.delete(tCache.keys().next().value);
@@ -153,7 +166,9 @@
       this.video = video;
       this.sourceText = "";
       this.shownFor = "";
-      this.seq = 0;
+      this.translating = false;
+      this.heard = []; // the last few captions, to tell their language
+      this.heardSrc = "";
       this.debounce = null;
       this.captionEl = null; // DOM caption block currently used
       this.blockStats = new WeakMap(); // el -> { text, changes, last }
@@ -344,22 +359,34 @@
       this.sourceKind = kind;
       clearTimeout(this.debounce);
       if (!text) { this.show(""); return; }
+      this.remember(text);
       // Auto-captions often grow word by word; wait for a short pause.
       this.debounce = setTimeout(() => this.translateCurrent(), kind === "track" ? 0 : 250);
     }
 
+    remember(text) {
+      if (this.video.currentSrc !== this.heardSrc) { this.heard = []; this.heardSrc = this.video.currentSrc; }
+      if (this.heard.length && text.startsWith(this.heard.at(-1))) this.heard.pop(); // the same line, grown
+      this.heard = [...this.heard, text].slice(-5);
+    }
+
     // While fol translates this video's speech (src/content.js), its own
-    // subtitles are shown instead, and no caption text leaves the computer.
+    // subtitles are shown instead.
     stepsAside() {
       return (this.video.dataset.folAudio || "idle") !== "idle";
     }
 
     async translateCurrent() {
       const text = this.sourceText;
-      const seq = ++this.seq;
+      const target = targetLang();
       if (!active() || !text || this.stepsAside()) return this.show("");
-      const out = await translate(text);
-      if (seq !== this.seq || text !== this.sourceText) return; // stale
+      // One line at a time: lines that came and went meanwhile are skipped, so
+      // a slow computer doesn't fall behind.
+      if (this.translating) return;
+      this.translating = true;
+      const out = await translate(text, this.heard);
+      this.translating = false;
+      if (text !== this.sourceText || target !== targetLang()) return this.translateCurrent(); // stale
       // null: already in the user's language. undefined: failed; show nothing.
       this.show(typeof out === "string" ? out : "");
     }

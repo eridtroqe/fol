@@ -81,7 +81,7 @@ the user's native language.
     download. The models leave the memory after 10 minutes without use. The settings page and the popup show the download's progress.
     A long video with an audio file starts about as soon as a short one.
 - **Caption translation.** When a video already shows captions, they are
-  translated automatically (see `extension/captions/README.md`).
+  translated automatically, on your computer too (see `extension/captions/README.md`).
 - **Easy-to-read subtitles.** Translations are shown in a solid box with
   large, bold letters in Atkinson Hyperlegible (a typeface made by the Braille
   Institute for people with low vision) and a language tag, so they can't be
@@ -123,7 +123,8 @@ subtitles timed like with the file; that a long video starts before all of it
 is translated, waits when you get ahead and keeps what was done; that a video
 watched faster than it can be translated stops at most once; that models are
 downloaded ahead, with no video open; that captions a site lists (TikTok-style
-WebVTT, Facebook-style SRT) are used instead of the audio; that a player
+WebVTT, Facebook-style SRT) are used instead of the audio; that captions drawn
+on the page are translated by the offline models; that a player
 streaming MP4 pieces through Media Source is translated from what it has
 downloaded, without the curtain, even after a seek; that while scrolling
 reels the next two are translated ahead and come up with their subtitles at
@@ -151,6 +152,7 @@ extension/
   audio/cache.js       saved transcripts and translations (IndexedDB)
   src/models.js        words for the model download's progress (settings, popup, videos)
   captions/            translation of captions the site already shows
+  THIRD_PARTY_LICENSES.txt  licenses of the bundled code and font, and credits for the models
   vendor/              model runtime copied by `npm install` (not in git)
   options/             settings page
   popup/               toolbar popup

@@ -1,11 +1,12 @@
-// Test-only worker: fakes the translation endpoint, then loads the real handler.
-self.sent = []; // every text that would have left the computer
-self.fetch = async (url) => {
-  const u = new URL(url);
-  const q = u.searchParams.get("q"); // Google gtx
-  const tl = u.searchParams.get("tl");
-  self.sent.push(q);
-  const body = JSON.stringify([[["[" + tl + "] " + q, q, null, null]], null, "en"]);
-  return new Response(body, { headers: { "content-type": "application/json" } });
-};
-importScripts("translate.js");
+// Test-only worker: stands in for the offline translator (the real one is
+// checked by audio/test/run.mjs, section "drawn").
+self.sent = []; // every caption it was asked to translate
+self.sources = new Set(); // the languages they were said to be in
+self.delayMs = 0;
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (!msg || msg.type !== "FOL_TRANSLATE_REQUEST") return;
+  self.sent.push(msg.text);
+  self.sources.add(msg.source);
+  setTimeout(() => sendResponse({ ok: true, text: "[" + msg.targetLanguage + "] " + msg.text }), self.delayMs);
+  return true;
+});

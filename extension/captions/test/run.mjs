@@ -16,7 +16,8 @@ const captionsDir = path.dirname(here);
 
 // Build a throwaway extension: real caption files + test manifest/worker.
 const extDir = fs.mkdtempSync(path.join(os.tmpdir(), "fol-ext-"));
-for (const f of ["sites.js", "content.js", "translate.js", "overlay.css"]) fs.copyFileSync(path.join(captionsDir, f), path.join(extDir, f));
+for (const f of ["sites.js", "content.js", "overlay.css"]) fs.copyFileSync(path.join(captionsDir, f), path.join(extDir, f));
+fs.copyFileSync(path.join(captionsDir, "../src/languages.js"), path.join(extDir, "languages.js"));
 fs.copyFileSync(path.join(here, "test-background.js"), path.join(extDir, "test-background.js"));
 fs.copyFileSync(path.join(here, "manifest.test.json"), path.join(extDir, "manifest.json"));
 
@@ -73,6 +74,9 @@ try {
   const first = await sent();
   check(first.length > 0 && ![...first, ...seenA, ...seenB].some((t) => /\d:\d\d/.test(t)), "the player's clock is not taken for a caption: " + JSON.stringify(first));
 
+  const sources = await sw.evaluate(() => [...self.sources]);
+  check(sources.join() === "en", "the captions' language is recognised: " + sources);
+
   // Overlay sits inside its video's box.
   const geo = await page.evaluate(() => {
     const v = document.getElementById("va").getBoundingClientRect();
@@ -83,13 +87,13 @@ try {
   check(geo && geo.inside, "player A subtitle drawn inside the video");
   check(geo && geo.bottom <= geo.cap, "translated line sits above the original caption");
 
-  // While fol translates the speech, on this computer, the captions aren't sent anywhere.
+  // While fol translates the speech, the captions aren't translated as well.
   const caption = (words) => page.evaluate((words) => { lines.splice(0, lines.length, ...words); }, words);
   await page.evaluate(() => { document.getElementById("va").dataset.folAudio = "ready"; });
   await caption(["Private one", "Private two", "Private three"]);
   await page.waitForTimeout(4000);
   const during = await sent();
-  check(!during.some((t) => /Private/.test(t)), "captions aren't sent while the speech is translated: " + JSON.stringify(during));
+  check(!during.some((t) => /Private/.test(t)), "captions aren't translated while the speech is: " + JSON.stringify(during));
   check(!(await overlays()).some((o) => !o.hidden && /Private|pasta|salt|kitchen|Hello/.test(o.text)), "and the caption overlay steps aside");
   await page.evaluate(() => { document.getElementById("va").dataset.folAudio = "idle"; });
   await caption(["Back again one", "Back again two"]);
@@ -114,21 +118,28 @@ try {
 
   await page.screenshot({ path: path.join(os.tmpdir(), "fol-captions-test.png") });
 
-  // With Google turned off, nothing is sent.
-  await sw.evaluate(() => chrome.storage.sync.set({ allowUnofficialGoogle: false }));
-  await caption(["Google off one", "Google off two"]);
+  // A slow translator is asked for one line at a time and skips old ones.
+  await sw.evaluate(() => { self.delayMs = 2500; });
+  await caption(["We are going to the market", "Then we will come back home", "There is a lot of food here", "What would you like to eat", "My brother wants some bread", "The weather is very nice today"]);
   await sent();
-  await page.waitForTimeout(2500);
-  const off = await sent();
-  check(off.length === 0, "nothing is sent when allowUnofficialGoogle is false: " + JSON.stringify(off));
-  await sw.evaluate(() => chrome.storage.sync.remove("allowUnofficialGoogle"));
+  await page.waitForTimeout(6000);
+  const slow = (await sent()).filter((t) => !/^(Good morning|This is a track caption|See you soon)$/.test(t));
+  check(slow.length >= 1 && slow.length <= 3, "a slow translator doesn't build up a queue: " + JSON.stringify(slow));
+  await sw.evaluate(() => { self.delayMs = 0; });
 
-  // Empty input is handled without throwing.
-  const rej = await sw.evaluate(() => new Promise((r) => {
-    const res = self.FOL_CAPTIONS_TRANSLATE.translateMany([], "sq").then(() => "ok");
-    r(res);
-  }));
-  check(rej === "ok", "empty text list handled without throwing");
+  // Captions already in the user's language, or in one fol doesn't know, are left alone.
+  await caption(["Buongiorno a tutti, benvenuti nella mia cucina", "Oggi prepariamo insieme la pasta con il pomodoro", "Aggiungiamo un po' di sale e mescoliamo bene"]);
+  await page.waitForTimeout(7000);
+  await sent();
+  await page.waitForTimeout(3000);
+  const same = (await sent()).filter((t) => /cucina|pasta|sale/.test(t));
+  check(same.length === 0, "Italian captions aren't translated into Italian: " + JSON.stringify(same));
+  await caption(["Guten Morgen, willkommen in meiner Küche", "Heute kochen wir zusammen Nudeln mit Tomaten", "Jetzt geben wir ein bisschen Salz dazu"]);
+  await page.waitForTimeout(7000);
+  await sent();
+  await page.waitForTimeout(3000);
+  const other = (await sent()).filter((t) => /Küche|Nudeln|Salz/.test(t));
+  check(other.length === 0, "nor captions in a language fol doesn't translate: " + JSON.stringify(other));
 
   // Turning subtitles off removes overlays.
   await sw.evaluate(() => chrome.storage.sync.set({ showSubtitles: false }));

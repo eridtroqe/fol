@@ -41,9 +41,9 @@ footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--rule);color:v
 <body>
 <main>
 <h1>fol Privacy Policy</h1>
-<p class="meta">Effective 28 December 2026 · Applies to the fol Chrome extension, version 0.1.0 and later</p>
+<p class="meta">Effective 29 December 2026 · Applies to the fol Chrome extension, version 0.1.0 and later</p>
 
-<p class="lede">fol has no accounts, no analytics and no ads, and the developer receives none of your data. Video audio is turned into text and translated on your own computer. The one exception: when a video already shows captions and Chrome can't translate them on your device, fol sends the caption text to Google's translation service.</p>
+<p class="lede">fol has no accounts, no analytics and no ads, and the developer receives none of your data. Video audio is turned into text on your own computer, and speech and captions are translated there too. They are never sent to a translation service.</p>
 
 <h2>What fol handles, and where it goes</h2>
 <table class="stack">
@@ -51,7 +51,7 @@ footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--rule);color:v
 <tbody>
 <tr><td data-l="Data">Video audio</td><td data-l="Where it goes">Stays on your computer. The speech model runs inside the extension.</td><td data-l="Kept">Not stored. Only the resulting text is saved (next row).</td></tr>
 <tr><td data-l="Data">Transcripts and translated subtitles</td><td data-l="Where it goes">The extension's own storage on your computer.</td><td data-l="Kept">The last 300 videos. Older ones are deleted automatically, and all are deleted when you uninstall fol.</td></tr>
-<tr><td data-l="Data">Caption text shown on a video</td><td data-l="Where it goes">Translated on your device by Chrome when it can. Otherwise sent to Google (<code>translate.googleapis.com</code>).</td><td data-l="Kept">In memory only, cleared when the browser stops the extension's background process.</td></tr>
+<tr><td data-l="Data">Caption text shown on a video</td><td data-l="Where it goes">Stays on your computer, where it is translated.</td><td data-l="Kept">In memory only, cleared when you close or reload the page.</td></tr>
 <tr><td data-l="Data">Addresses of video files on Facebook and Instagram</td><td data-l="Where it goes">Read on your computer, so fol can find a video's audio track.</td><td data-l="Kept">Per tab, at most 40. Deleted when you close the tab or the browser.</td></tr>
 <tr><td data-l="Data">Your settings</td><td data-l="Where it goes">Chrome's extension storage. If Chrome sync is on, Google syncs them between your browsers.</td><td data-l="Kept">Until you change them or uninstall fol.</td></tr>
 </tbody>
@@ -63,9 +63,9 @@ footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--rule);color:v
 <p>If a video has captions, fol uses them instead of the audio. On YouTube it asks YouTube's player to load them, as if you had turned captions on for a moment. On TikTok, Facebook and Instagram it downloads the caption file the site lists for that video, from the same servers the site uses. On YouTube and TikTok, for a video without captions, fol uses the audio the site's player has already downloaded to play the video, so it downloads nothing itself. The captions and the audio are translated on your computer and are not sent anywhere. While you scroll reels with translation on, fol does the same for the next two reels the site has loaded, before you get to them.</p>
 <p>The models themselves are downloaded once from <a href="https://huggingface.co">Hugging Face</a>, right after you install fol (and when you choose another language), and cached by your browser. Like any download, Hugging Face can see your IP address and which model files were requested. No audio, text or information about the videos you watch is sent with those requests.</p>
 
-<h2>2. Caption translation may use Google</h2>
-<p>If a video already shows captions, fol reads the caption text from the page and translates it. It first uses Chrome's built-in on-device translator, if that language pair is installed in your browser. If it isn't, the caption text and the target language are sent to Google's translation service at <code>translate.googleapis.com</code>. Google handles that request under the <a href="https://policies.google.com/privacy">Google Privacy Policy</a>. Only the caption text is sent: no account details, no video, and no address of the page you are on.</p>
-<p>To stop this, turn off <strong>Show translated subtitles</strong> in fol's settings. fol then no longer reads or translates captions.</p>
+<h2>2. Caption translation stays on your device too</h2>
+<p>If a video already shows captions, fol reads the caption text from the page and translates it. It uses Chrome's built-in on-device translator, if that language pair is installed in your browser, and otherwise the same translation models as for audio, which run inside the extension. The caption text is not sent anywhere.</p>
+<p>If you don't want captions translated, turn off <strong>Show translated subtitles</strong> in fol's settings. fol then no longer reads or translates captions.</p>
 
 <h2>3. What fol does not do</h2>
 <ul>
@@ -80,8 +80,7 @@ footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--rule);color:v
 <ul>
 <li><strong>Access to Facebook, Instagram, TikTok and YouTube</strong>: to find videos on the page, show the Translate button and draw subtitles over the video. fol also runs a small script inside these pages to find a video's captions and to read the audio the site's player has loaded.</li>
 <li><strong>Access to Facebook and Instagram media servers</strong> (<code>fbcdn.net</code>, <code>cdninstagram.com</code>) and <strong>webRequest</strong>: these sites stream audio and video as separate files. fol notes the address of each video's audio file, so it can download the whole audio track when you press Translate.</li>
-<li><strong>Access to <code>translate.googleapis.com</code></strong>: the caption translation fallback described in section 2.</li>
-<li><strong>offscreen</strong>: runs the speech model in a hidden extension page, so it stays loaded between videos. The page closes after 10 minutes without use.</li>
+<li><strong>offscreen</strong>: runs the speech and translation models in a hidden extension page, so it stays loaded between videos. The page closes after 10 minutes without use.</li>
 <li><strong>storage</strong>: saves your settings and the subtitles fol has already made.</li>
 </ul>
 

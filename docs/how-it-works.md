@@ -139,7 +139,7 @@ extension/
   captions/            translation of captions the site already shows
   THIRD_PARTY_LICENSES.txt  licenses of the bundled code and font, and credits for the models
   vendor/              model runtime copied by `npm install` (not in git)
-  _locales/            the store summary in English, Italian and Albanian
+  _locales/            the store summary in English and Italian (Chrome has no Albanian)
   options/             settings page
   popup/               toolbar popup
   icons/               drawn from store/icon.svg by scripts/icons.mjs

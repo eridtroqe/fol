@@ -13,9 +13,9 @@ Before the first upload, run `npm test` on a computer that can reach huggingface
 | Field | Value |
 | --- | --- |
 | Title and summary | Taken from the package |
-| Description | [listing.html](listing.html), in English, Italian and Albanian |
+| Description | [listing.html](listing.html), in English and Italian. The English one includes a paragraph in Albanian |
 | Category | Accessibility |
-| Language | English, then add Italian and Albanian if the dashboard offers them |
+| Language | English, with Italian as a second language. Chrome [doesn't support Albanian](https://developer.chrome.com/docs/extensions/reference/api/i18n) as a listing language |
 | Store icon | `extension/icons/icon128.png` |
 | Screenshots | `store/images/1-…png` to `5-…png`, in that order |
 | Small promo tile | `store/images/promo-440x280.png` |

@@ -23,6 +23,11 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'fol-'));
     <div role="button" class="cover" style="position:absolute;inset:0" onclick="window.siteClicks=(window.siteClicks||0)+1"></div></div></div></article>`;
   const igHtml = `<html><body>${igPost}${igPost}<video width="40" height="40"></video></body></html>`;
   await ctx.route(/https:\/\/www\.instagram\.com\/.*/, r => r.fulfill({ contentType: 'text/html', body: igHtml }));
+  // A post with a photo, a video and another photo, in a frame that shows one at a time.
+  const photo = '<div style="flex:none;width:400px;height:600px"></div>';
+  const igSlides = `<html><body><div style="width:400px;height:600px;overflow:hidden"><div id="row" style="display:flex;width:400px;height:600px">
+    ${photo}<div style="flex:none;width:400px;height:600px"><video style="display:block;width:100%;height:100%"></video></div>${photo}</div></div></body></html>`;
+  await ctx.route('https://www.instagram.com/p/slides/', r => r.fulfill({ contentType: 'text/html', body: igSlides }));
   await ctx.route(/https:\/\/www\.youtube\.com\/.*/, r => r.fulfill({ contentType: 'text/html', body: ytHtml }));
   for (const site of ['tiktok','instagram','facebook','youtube']) {
     const page = await ctx.newPage();
@@ -67,6 +72,17 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'fol-'));
       console.log('subtitle msg:', await page.textContent('.fol-subtitles'));
     }
   }
+  const slides = await ctx.newPage();
+  await slides.goto('https://www.instagram.com/p/slides/');
+  await slides.waitForSelector('.fol-button', { state: 'attached' });
+  for (const slide of [0, 1, 2]) { // the button moves with its video, and isn't left on a photo
+    const off = await slides.evaluate((slide) => {
+      document.getElementById('row').style.transform = `translateX(${-400 * slide}px)`;
+      return document.querySelector('.fol-button').getBoundingClientRect().left - document.querySelector('video').getBoundingClientRect().left;
+    }, slide);
+    if (off < 0 || off > 40) throw new Error(`instagram: on slide ${slide + 1} the button is ${off}px from its video`);
+  }
+  await slides.close();
   const state = await sw.evaluate(() => chrome.storage.session.get(null));
   console.log('session', JSON.stringify(state));
   const opt = await ctx.newPage();

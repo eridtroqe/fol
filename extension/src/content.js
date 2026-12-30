@@ -19,7 +19,7 @@
   // GUESS: per-platform hints for the element that wraps the player, so the
   // overlay sits on the whole player and survives the <video> being swapped.
   // These sites change their markup often; when no selector matches we take
-  // the outermost box around the video that is as big as the video.
+  // the outermost box that covers exactly the video.
   const CONTAINER_SELECTORS = {
     facebook: ['[data-video-id]', '[data-pagelet*="Video"]', '[role="presentation"]'],
     instagram: [], // an article is the whole post, with its header and comments
@@ -47,7 +47,8 @@
     const size = video.getBoundingClientRect();
     for (let up = box; up && up !== document.body; up = up.parentElement) {
       const r = up.getBoundingClientRect();
-      if (Math.abs(r.width - size.width) > 4 || Math.abs(r.height - size.height) > 4) break;
+      if (["left", "top", "width", "height"].some((k) => Math.abs(r[k] - size[k]) > 4)) break;
+      if (getComputedStyle(up).overflow !== "visible") break; // a frame that shows one slide of several
       if (up.querySelectorAll("video").length > 1) break; // a list of videos
       box = up;
     }

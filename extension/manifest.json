@@ -3,7 +3,8 @@
   "name": "fol – Social Video Translator",
   "short_name": "fol",
   "version": "0.1.0",
-  "description": "Translates the audio and captions of videos on Facebook, Instagram, TikTok and YouTube into your native language.",
+  "description": "__MSG_description__",
+  "default_locale": "en",
   "minimum_chrome_version": "116",
   "permissions": [
     "storage",

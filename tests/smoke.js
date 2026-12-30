@@ -15,7 +15,14 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'fol-'));
   const html = (n) => `<html><body><div data-e2e="feed-video"><video width="400" height="600"></video></div>
     <script>setTimeout(()=>{const d=document.createElement('div');d.innerHTML='<video width="400" height="600"></video><video width="40" height="40"></video>';document.body.appendChild(d)},800)</script></body></html>`;
   const ytHtml = `<html><body><div id="movie_player" class="html5-video-player" style="position:relative;width:640px;height:360px"><video width="640" height="360"></video></div></body></html>`;
-  await ctx.route(/https:\/\/www\.(tiktok|instagram|facebook)\.com\/.*/, r => r.fulfill({ contentType: 'text/html', body: html() }));
+  await ctx.route(/https:\/\/www\.(tiktok|facebook)\.com\/.*/, r => r.fulfill({ contentType: 'text/html', body: html() }));
+  // Instagram (seen 2026-12-30): the video sits in same-size boxes with their own
+  // stacking order, under a click layer as big as the video; a post has a header above.
+  const igPost = `<article><header style="height:60px">name</header><div style="width:400px"><div style="position:relative;z-index:0;width:400px;height:600px">
+    <div style="position:relative;z-index:0;height:100%"><div style="height:100%"><video style="display:block;width:100%;height:100%"></video></div></div>
+    <div role="button" class="cover" style="position:absolute;inset:0" onclick="window.siteClicks=(window.siteClicks||0)+1"></div></div></div></article>`;
+  const igHtml = `<html><body>${igPost}${igPost}<video width="40" height="40"></video></body></html>`;
+  await ctx.route(/https:\/\/www\.instagram\.com\/.*/, r => r.fulfill({ contentType: 'text/html', body: igHtml }));
   await ctx.route(/https:\/\/www\.youtube\.com\/.*/, r => r.fulfill({ contentType: 'text/html', body: ytHtml }));
   for (const site of ['tiktok','instagram','facebook','youtube']) {
     const page = await ctx.newPage();
@@ -32,6 +39,27 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'fol-'));
     } else {
       const inPlayer = await page.evaluate(() => !!document.querySelector('.html5-video-player > .fol-overlay'));
       if (r.tagged[0] !== 'youtube' || r.buttons.length !== 1 || !inPlayer) throw new Error('YouTube player not detected');
+    }
+    if (site === 'instagram') { // a real click must reach the button, not Instagram's layer over the video
+      const box = await page.locator('.fol-button').first().boundingBox();
+      const video = await page.locator('video').first().boundingBox();
+      if (box.y < video.y || box.y > video.y + 40) throw new Error('instagram: the button is not at the top of the video');
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await page.waitForTimeout(300);
+      const said = await page.locator('.fol-subtitles').first().textContent();
+      if (!said || await page.evaluate(() => window.siteClicks)) throw new Error('instagram: the click did not reach the button');
+      await page.mouse.click(video.x + 200, video.y + 300);
+      if (await page.evaluate(() => window.siteClicks) !== 1) throw new Error('instagram: clicks beside the button must still reach the site');
+      await page.locator('.fol-button').first().click();
+      const covered = await page.evaluate(({ x, y }) => { // the site's own pop-ups stay on top
+        const popup = document.createElement('div');
+        popup.style.cssText = 'position:fixed;inset:0;z-index:1';
+        document.body.append(popup);
+        const top = document.elementFromPoint(x, y);
+        popup.remove();
+        return top === popup;
+      }, { x: box.x + 5, y: box.y + 5 });
+      if (!covered) throw new Error("instagram: the button shows through the site's pop-ups");
     }
     if (site==='tiktok') {
       await page.click('.fol-button');

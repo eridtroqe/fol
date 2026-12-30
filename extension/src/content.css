@@ -1,4 +1,5 @@
 .fol-positioned { position: relative !important; }
+.fol-isolated { isolation: isolate; } /* keeps our z-index inside the player, below the site's pop-ups */
 
 .fol-overlay {
   position: absolute;

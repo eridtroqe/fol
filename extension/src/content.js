@@ -18,11 +18,11 @@
 
   // GUESS: per-platform hints for the element that wraps the player, so the
   // overlay sits on the whole player and survives the <video> being swapped.
-  // These sites change their markup often; when no selector matches we fall
-  // back to the video's parent element.
+  // These sites change their markup often; when no selector matches we take
+  // the outermost box around the video that is as big as the video.
   const CONTAINER_SELECTORS = {
     facebook: ['[data-video-id]', '[data-pagelet*="Video"]', '[role="presentation"]'],
-    instagram: ['article', '[role="presentation"]'],
+    instagram: [], // an article is the whole post, with its header and comments
     tiktok: ['[data-e2e="feed-video"]', '[data-e2e="browse-video"]', '[class*="DivVideoContainer"]', '[class*="DivBasicPlayerWrapper"]'],
     // The player box (watch page, Shorts, hover previews); stable for years.
     youtube: ['.html5-video-player']
@@ -41,7 +41,18 @@
       const match = video.closest(selector);
       if (match) return match;
     }
-    return video.parentElement;
+    // Outermost: Instagram lays its own click layer over the inner boxes, and
+    // our z-index can't rise above it from in there.
+    let box = video.parentElement;
+    const size = video.getBoundingClientRect();
+    for (let up = box; up && up !== document.body; up = up.parentElement) {
+      const r = up.getBoundingClientRect();
+      if (Math.abs(r.width - size.width) > 4 || Math.abs(r.height - size.height) > 4) break;
+      if (up.querySelectorAll("video").length > 1) break; // a list of videos
+      box = up;
+    }
+    if (box) box.classList.add("fol-isolated");
+    return box;
   }
 
   function isPlayer(video) {

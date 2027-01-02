@@ -28,10 +28,10 @@ fol translates its next part.*
 
 ## Install
 
-**Chrome only for now.** Firefox isn't supported yet.
+**Works in Chrome, Edge, Brave, Opera and Vivaldi.** Firefox isn't supported yet.
 
 fol isn't in the Chrome Web Store yet. To run it from this repository you need
-[Node.js](https://nodejs.org) and Chrome 116 or later:
+[Node.js](https://nodejs.org) and one of these browsers (Chrome 116 or later):
 
 1. Download the code and its model runtime:
    ```bash

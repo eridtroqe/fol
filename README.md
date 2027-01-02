@@ -28,6 +28,8 @@ fol translates its next part.*
 
 ## Install
 
+**Chrome only for now.** Firefox isn't supported yet.
+
 fol isn't in the Chrome Web Store yet. To run it from this repository you need
 [Node.js](https://nodejs.org) and Chrome 116 or later:
 
